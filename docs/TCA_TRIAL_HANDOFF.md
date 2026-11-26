@@ -1677,7 +1677,8 @@ Nothing was changed back — these are editorial decisions. `output_language` st
 `anonymize-worker` v14, `score-worker` v12, `slide-images` v3, `discover-brands` v7. All
 `verify_jwt` false except `discover-brands`.
 
-**Rollout plan (nothing is live yet; each step needs the operator's explicit go-ahead).**
+**Rollout plan (as written on 2026-11-25, before the rollout; all three steps are live
+since 2026-11-26, see the record below).**
 No migration. The three steps are independent of each other:
 
 1. Deploy `generate` — fixes Create the carousel. Then Gabriele can retry the 9–24 Nov
@@ -1688,3 +1689,48 @@ No migration. The three steps are independent of each other:
 `score-worker`, `anonymize-worker`, `slide-images` and `discover-brands` carry the
 safety net in the repo but get it only at their next deploy; they send whole texts (or,
 for slide images, short slide text), so the risk there is low.
+
+**Rollout, 2026-11-25 → 26, on the operator's explicit go-ahead** for exactly these three
+steps in this order, given in the session's first message: deploy `generate`, deploy
+`cluster`, fast-forward and push `phase6-frontend-binding`. Conditions: `verify_jwt`
+unchanged on both functions; Settings (threshold 25, company anonymisation off, Italian in
+`voice_style`) and `output_language` untouched; no sign-in and no button presses on the
+site; afterwards read-only checks only.
+
+Checks before the first step, all passed:
+
+- The seven suites touched by `7fccd30`, against the local stack (which held test
+  leftovers, not the production copy): `_shared` 5, `generate` 27 (10 steps), `cluster` 1
+  (20 steps), `discover-brands` 9, `slide-images` 24, `anonymize-worker` 35 (15 steps),
+  `score-worker` 1 (35 steps): 102 tests, 80 steps, 0 failed.
+- `npm run build` clean, bundle `index-tYIOpl81.js`; `deno check` of `generate/index.ts`
+  and `cluster/index.ts` clean.
+- `origin/phase6-frontend-binding` still at `f612b2b`, an ancestor of `3223dca`; checked
+  again right before the push.
+- Production before: `generate` v9, `cluster` v7, both `verify_jwt` false (also what
+  `supabase/config.toml` says); live bundle `index-OnMTrjiG.js`.
+
+What went up:
+
+1. `generate` **v10**, 2026-11-25 16:48 UTC, `verify_jwt` false, ACTIVE. The deployed body
+   carries `clipText` and `requestJson`. The two `slice(0, 500)` still in it clip OpenAI's
+   *error* text in `_shared/openai.ts` and `_shared/embeddings.ts`, not prompt text.
+2. `cluster` **v8**, 2026-11-26 09:32 UTC, `verify_jwt` false, ACTIVE. Body carries
+   `clipText` and `requestJson`, no `slice(0, 400)` left. The machine slept from
+   2026-11-25 17:19 to 2026-11-26 09:30 UTC in the middle of this deploy (Windows
+   Power-Troubleshooter event); the CLI picked it up on wake and finished normally. One
+   deploy, no second copy started.
+3. `phase6-frontend-binding` fast-forwarded `f612b2b..3223dca` and pushed. Netlify served
+   `index-tYIOpl81.js` about two minutes later, byte-identical to the local build, with the
+   "Anonymise all … in this period" text in it.
+
+The other five functions are unchanged (`anonymize-worker` v14, `score-worker` v12,
+`slide-images` v3, `discover-brands` v7, `ingest` v10).
+
+**Not exercised live:** no carousel, clustering or anonymisation was run; that is
+Gabriele's retry of the 9–24 Nov grouping (run `9dbd1a58`). Afterwards, read
+`publication_requests` for that run: a request after 2026-11-26 09:30 UTC that ends
+without `llm_client_error` closes Fix 1.
+
+This record is committed on `nov25-gabriele-fixes` only; `phase6-frontend-binding` is one
+docs commit behind it, and that commit goes up with the next push.
