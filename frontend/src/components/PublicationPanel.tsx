@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CarouselOutput, CarouselSlide } from './generation'
 import { slideFilename, type SlideVariant } from '../lib/slides'
 import {
+  DEFAULT_DESIGN,
   DOWNLOAD_GAP_MS,
+  TEMPLATE_DESIGNS,
   renderOneSlide,
   sleep,
   variantDimensions,
   type SlideQuality,
+  type TemplateDesign,
 } from '../lib/slideExport'
 import { downloadBlob } from '../lib/exporters'
 
@@ -77,6 +80,8 @@ export function PublicationPanel({
   onChange: (next: CarouselOutput) => void
 }) {
   const [variant, setVariant] = useState<SlideVariant>('flat')
+  /** Which designed template the free variant draws on; picked by picture under "Designed template". */
+  const [design, setDesign] = useState<TemplateDesign>(DEFAULT_DESIGN)
   const [quality, setQuality] = useState<SlideQuality>('low')
   const [busy, setBusy] = useState(false)
   const [zoomed, setZoomed] = useState<string | null>(null)
@@ -141,7 +146,7 @@ export function PublicationPanel({
    * uploaded. The corporate template is 4:5 and the AI variant is square, so
    * the aspect is read from the renderer rather than hardcoded here.
    */
-  const { width: slideW, height: slideH } = variantDimensions(variant)
+  const { width: slideW, height: slideH } = variantDimensions(variant, design)
   const slideAspect = { aspectRatio: `${slideW} / ${slideH}` }
   const slidePx = `${slideW}×${slideH}`
 
@@ -161,6 +166,7 @@ export function PublicationPanel({
         const reused = opts.reuseBackground ? backgroundsRef.current.get(slide.position) ?? null : null
         const { blob, background } = await renderOneSlide(carousel, slide, {
           variant: useVariant,
+          design,
           quality,
           background: reused,
         })
@@ -187,7 +193,7 @@ export function PublicationPanel({
         )
       }
     },
-    [carousel, quality, slides],
+    [carousel, design, quality, slides],
   )
 
   /**
@@ -218,7 +224,7 @@ export function PublicationPanel({
    * radio click would open a window in which a purchase could be wiped by a
    * settle that was already queued.
    */
-  const renderKey = `${variant}::${settledContentKey}`
+  const renderKey = `${variant}::${design}::${settledContentKey}`
 
   useEffect(() => {
     if (renderedKey.current === renderKey) return
@@ -422,6 +428,41 @@ export function PublicationPanel({
             <span className="text-sm text-slate-700">
               Designed template
               <span className="block text-xs text-slate-500">Free and instant.</span>
+              {variant === 'flat' && (
+                <span role="radiogroup" aria-label="Template" className="mt-2 flex gap-3">
+                  {(Object.keys(TEMPLATE_DESIGNS) as TemplateDesign[]).map((id) => {
+                    const d = TEMPLATE_DESIGNS[id]
+                    const selected = design === id
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={d.label}
+                        title={d.label}
+                        disabled={busy}
+                        onClick={(e) => {
+                          // Inside the label: without this the click would also
+                          // re-select the radio and, on some browsers, toggle it.
+                          e.preventDefault()
+                          setDesign(id)
+                        }}
+                        className={`relative rounded-md border-2 p-0.5 leading-none disabled:opacity-60 ${
+                          selected ? 'border-emerald-500 ring-2 ring-emerald-100' : 'border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <img src={d.thumbUrl} alt="" className="h-20 w-auto rounded-[3px]" />
+                        {selected && (
+                          <span className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-[11px] font-bold text-white">
+                            ✓
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </span>
+              )}
             </span>
           </label>
           <label className="flex cursor-pointer items-start gap-2">

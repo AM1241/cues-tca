@@ -1734,3 +1734,58 @@ without `llm_client_error` closes Fix 1.
 
 This record is committed on `nov25-gabriele-fixes` only; `phase6-frontend-binding` is one
 docs commit behind it, and that commit goes up with the next push.
+
+**Confirmed in use:** both carousel requests since the rollout (2026-11-27, 2026-12-10, by
+Gabriele) completed with no error.
+
+### 9.11 Gabriele's requests of 2026-12-15 — branch `dec16-carousel-backgrounds`
+
+Gabriele's email of 2026-12-15 asks FINT for four things, with feasibility and a timeline:
+(1) add the sources in his Excel of 2026-12-01; (2) theme changes "do not appear to affect
+the rating"; (3) the new CUES backgrounds; (4) a carousel from one topic or a chosen few,
+not from all of them. The consortium's emails (Yijing, Bozhidar, Shaya, Leonie) are about
+source attribution and human review; they are addressed to Tecnoalimenti.
+
+**What production showed (read-only, 2026-12-16):**
+
+- (2) is real. The only production scoring request is `72406b33` (2026-09-03): the six
+  September themes, threshold 50. All 380 scores from 2026-11-24 to 2026-12-14 used it.
+  The new Rating's Score all only drains the queue (`score-worker`); only `queue_scoring`
+  (0031) switches to the current settings, and in the new layout it is reachable only
+  through Advanced → "Queue unscored" / "Re-score all…", with no warning anywhere. The
+  Settings themes are now `["soil","regenerative"]` (changed 2026-12-14 12:17 UTC).
+  Not built yet.
+- (4): Topics sends every eligible cluster and `generate` keeps the 8 largest; both
+  carousels since 2026-11-26 had 8 themes. The backend already accepts any subset of
+  `cluster_ids`, but a publication of one theme would be 3 slides. Not built yet.
+- (1): 14 sources, the last added 2026-10-16. The Excel has not reached FINT's folder.
+
+**Built first, on the operator's instruction ("start, do this first"): (3) the backgrounds.**
+
+- The operator asked to keep the old Tecnoalimenti template as well, as a second choice
+  *inside* "Designed template", shown as pictures without names. Review's "Background"
+  radio keeps its two options; under "Designed template" two thumbnails pick the design,
+  the new one selected by default (`DEFAULT_DESIGN = 'cues'`).
+- `slides.ts`: designed templates are now data (`TemplateSpec`: canvas, a safe box for
+  the opening slide and one for the rest, how the artwork is laid down). `TCA_TEMPLATE`
+  is the old layout unchanged (1080×1350, `TEMPLATE_SAFE`, stretched). `CUES_TEMPLATE` is
+  1080², cover box `{240, 285, 760×665}`, other slides `{240, 180, 760×820}`, artwork
+  scaled to the width and anchored at the bottom, so the cover asset's 4 extra pixels
+  (1080×1084) come off the top and the EU funding footer is never cropped. Boxes measured
+  on the assets (dark or coloured pixels = artwork; the faint fruit drawings, darkest
+  238/255, are not). `CUES_THEME` sampled from the logo.
+- `slideExport.ts`: `TEMPLATE_DESIGNS`; slide 1 gets the cover, the others the second
+  background. Assets: `carousel-template-cues-cover.png`, `carousel-template-cues-slide.png`
+  (originals in `CUES/CUES backgrounds from Gabriele 2026-12-10/`).
+
+**Verified locally:** `npm run build` and `oxlint` clean. The 12 latest production
+carousels (read-only copy of their text), drawn on both designs with the shipped renderer
+compiled standalone: 100 slides, every text pixel inside its safe box except one cover
+where a bold "j" starting a line overhangs the box by 4 px (still 37 px clear of the
+artwork). Looked at full size: the cover title sits between the logo and the funding
+footer; the densest slide (629 characters) drops to the 21 px floor, as it already does on
+the old template. Review in the browser against the local stack (a local-only user and one
+local publication row with the 2026-12-10 text, both removed afterwards): the thumbnails
+show, switching redraws all slides at 1080×1350 and back at 1080².
+
+**Not live.** Rollout is a frontend push only, on the operator's go-ahead.

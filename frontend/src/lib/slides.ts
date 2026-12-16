@@ -72,6 +72,82 @@ export const TEMPLATE_HEIGHT = 1350
  */
 const TEMPLATE_SAFE = { x: 160, y: 255, width: 678, height: 734 } as const
 
+// =============================================================================
+// The designed templates, as data
+// =============================================================================
+
+type SafeBox = { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+
+/**
+ * One designed background: its canvas, where text may go on the opening slide
+ * and on the rest, and how the artwork is laid onto the canvas.
+ *
+ * Two of these exist. The editor picks one in Review under "Designed template";
+ * the screen shows them as pictures, without names (operator, 2026-12-16).
+ */
+export type TemplateSpec = {
+  readonly width: number
+  readonly height: number
+  readonly safeOpening: SafeBox
+  readonly safeRest: SafeBox
+  /**
+   * 'stretch' draws the artwork onto the whole canvas (the Tecnoalimenti asset
+   * is 1122×1402, a hair off 1080×1350, and has always been drawn that way).
+   * 'width-bottom' scales it to the canvas width and anchors the bottom edge,
+   * so an asset a few pixels too tall loses them from the top, never from the
+   * bottom, where the funding acknowledgement sits.
+   */
+  readonly fit: 'stretch' | 'width-bottom'
+}
+
+/** The Tecnoalimenti template, exactly as it rendered before a second one existed. */
+export const TCA_TEMPLATE: TemplateSpec = {
+  width: TEMPLATE_WIDTH,
+  height: TEMPLATE_HEIGHT,
+  safeOpening: TEMPLATE_SAFE,
+  safeRest: TEMPLATE_SAFE,
+  fit: 'stretch',
+}
+
+/**
+ * The CUES backgrounds Gabriele (Tecnoalimenti) sent on 2026-12-10: one for
+ * the cover, one for every other slide, both square.
+ *
+ * Measured the same way as TEMPLATE_SAFE, on the assets themselves: every
+ * pixel that is dark (lowest channel under 200) or coloured (channels more
+ * than 40 apart) counts as artwork. The faint fruit drawings in the lower left
+ * do not; their darkest pixel is 238 of 255, so text reads cleanly across them.
+ *
+ *   Cover (1080×1084, the top 4 px cropped by 'width-bottom'): logo y 55–237,
+ *   cutlery x 0–199 down to y≈415, funding footer y 990–1072.
+ *   Other slides (1080×1080): logo y 27–130, cutlery x 0–187 down to y 414.
+ *
+ * Each box keeps about 40–50 px clear of the nearest artwork and 80 px from
+ * the right and bottom edges. The left edge is shared, so the text column does
+ * not jump between the cover and the slides after it.
+ */
+export const CUES_TEMPLATE: TemplateSpec = {
+  width: SLIDE_SIZE,
+  height: SLIDE_SIZE,
+  safeOpening: { x: 240, y: 285, width: 760, height: 665 },
+  safeRest: { x: 240, y: 180, width: 760, height: 820 },
+  fit: 'width-bottom',
+}
+
+/**
+ * Sampled from the CUES artwork: headings in the teal of the logo's icon, body
+ * in the ink of the CUES wordmark (7.6:1 on white), the rule in the orange of
+ * the fork.
+ */
+export const CUES_THEME: SlideTheme = {
+  background: '#FFFFFF', // the page white, only visible if the asset fails to load
+  backgroundAlt: '#F6F7F6',
+  accent: '#F49A12',
+  text: '#095156',
+  body: '#33565C',
+  muted: '#6B8A8F',
+}
+
 /**
  * Sampled from the artwork rather than invented, so the type belongs to the
  * design instead of merely sitting on it: the heading colour is the ink of the
@@ -143,21 +219,24 @@ export type RenderOptions = {
    */
   background?: CanvasImageSource | null
   /**
-   * The decoded corporate template artwork. Its presence is what selects the
-   * 1080×1350 template layout; passing null falls back to the old gradient at
-   * 1080² rather than failing, for the same reason as `background` above.
+   * The decoded artwork of a designed template, for THIS slide (a template with
+   * a separate cover gets its cover on slide 1). Its presence is what selects
+   * the template layout; passing null falls back to the old gradient at 1080²
+   * rather than failing, for the same reason as `background` above.
    */
   templateImage?: CanvasImageSource | null
+  /** Which designed template `templateImage` belongs to. Defaults to TCA_TEMPLATE. */
+  template?: TemplateSpec
 }
 
 /** The pixel size a given set of options will render at. */
-export function slideDimensions(opts: Pick<RenderOptions, 'templateImage'>): {
+export function slideDimensions(opts: Pick<RenderOptions, 'templateImage' | 'template'>): {
   width: number
   height: number
 } {
-  return opts.templateImage
-    ? { width: TEMPLATE_WIDTH, height: TEMPLATE_HEIGHT }
-    : { width: SLIDE_SIZE, height: SLIDE_SIZE }
+  if (!opts.templateImage) return { width: SLIDE_SIZE, height: SLIDE_SIZE }
+  const spec = opts.template ?? TCA_TEMPLATE
+  return { width: spec.width, height: spec.height }
 }
 
 // =============================================================================
@@ -438,37 +517,48 @@ function drawFooter(ctx: CanvasRenderingContext2D, theme: SlideTheme, title: str
  * app" happens.
  */
 /**
- * The corporate template layout, 1080×1350.
+ * The designed-template layout: TCA_TEMPLATE at 1080×1350, CUES_TEMPLATE at
+ * 1080² (see TemplateSpec). One function for both; only the canvas, the safe
+ * box and how the artwork is laid down differ.
  *
  * Kept as its own function rather than threaded through the square layout with
  * conditionals: the two have different canvases, different chrome and opposite
  * colour polarity, and the AI-background path is the one thing here that has
  * already been proven in production. Branching early keeps it untouched.
  *
- * Everything is drawn inside TEMPLATE_SAFE, so nothing can land on a logo, on
- * the attribution, or on the botanical decorations. No wordmark is drawn: the
- * artwork carries both logos already, and "Powered by Future Intelligence" is
- * printed in it — adding either again would duplicate them.
+ * Everything is drawn inside the spec's safe box, so nothing can land on a
+ * logo, on the attribution or funding line, or on the decorations. No wordmark
+ * is drawn: both artworks carry their logos already — adding one again would
+ * duplicate it.
  */
 function drawTemplateSlide(ctx: CanvasRenderingContext2D, opts: RenderOptions): void {
+  const spec = opts.template ?? TCA_TEMPLATE
   const theme = opts.theme ?? TEMPLATE_THEME
   const { slide, total, publicationTitle, templateImage } = opts
   const opening = slide.position === 1
   const headingText = stripEmphasis(slide.heading)
   const bodyText = stripEmphasis(slide.body)
 
-  // The artwork, whole and at the canvas's own aspect — no cover-fit, so
-  // nothing in it is ever cropped. The cream fill underneath is what shows if
-  // the asset failed to load.
+  // The artwork at the canvas's own aspect — never cover-fit from the middle,
+  // so a logo or the funding line is never what gets cropped. The fill
+  // underneath is what shows if the asset failed to load.
   ctx.fillStyle = theme.background
-  ctx.fillRect(0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT)
+  ctx.fillRect(0, 0, spec.width, spec.height)
   if (templateImage) {
-    ctx.drawImage(templateImage, 0, 0, TEMPLATE_WIDTH, TEMPLATE_HEIGHT)
+    if (spec.fit === 'width-bottom') {
+      const iw = (templateImage as HTMLImageElement).width || spec.width
+      const ih = (templateImage as HTMLImageElement).height || spec.height
+      const dh = ih * (spec.width / iw)
+      ctx.drawImage(templateImage, 0, spec.height - dh, spec.width, dh)
+    } else {
+      ctx.drawImage(templateImage, 0, 0, spec.width, spec.height)
+    }
   }
 
-  const { x, width } = TEMPLATE_SAFE
-  const boxTop = TEMPLATE_SAFE.y
-  const boxBottom = TEMPLATE_SAFE.y + TEMPLATE_SAFE.height
+  const safe = opening ? spec.safeOpening : spec.safeRest
+  const { x, width } = safe
+  const boxTop = safe.y
+  const boxBottom = safe.y + safe.height
 
   // ---- counter, top right of the safe box --------------------------------
   ctx.font = `600 24px ${FONT_STACK}`

@@ -21,16 +21,51 @@
 import { supabase } from './supabase'
 import type { CarouselOutput, CarouselSlide } from '../components/generation'
 import {
+  CUES_TEMPLATE,
+  CUES_THEME,
   DEFAULT_THEME,
+  TCA_TEMPLATE,
   TEMPLATE_THEME,
   renderSlidePng,
   slideDimensions,
+  type SlideTheme,
   type SlideVariant,
+  type TemplateSpec,
 } from './slides'
 import templateUrl from '../assets/carousel-template-tca.png'
+import cuesCoverUrl from '../assets/carousel-template-cues-cover.png'
+import cuesSlideUrl from '../assets/carousel-template-cues-slide.png'
 
 /**
- * The Tecnoalimenti template artwork, decoded once and reused.
+ * The two designed templates the editor can pick under "Designed template".
+ *
+ * 'cues' is the default: the backgrounds Tecnoalimenti asked for on
+ * 2026-12-10, a cover and one for every other slide. 'tca' is the earlier
+ * Tecnoalimenti artwork, kept as the alternative at the operator's request.
+ * The screen shows them as pictures only; `label` is for screen readers and
+ * deliberately names neither organisation (operator, 2026-12-16).
+ */
+export type TemplateDesign = 'cues' | 'tca'
+
+export const DEFAULT_DESIGN: TemplateDesign = 'cues'
+
+type DesignDef = {
+  label: string
+  /** Shown as the picture to click. */
+  thumbUrl: string
+  coverUrl: string
+  slideUrl: string
+  spec: TemplateSpec
+  theme: SlideTheme
+}
+
+export const TEMPLATE_DESIGNS: Record<TemplateDesign, DesignDef> = {
+  cues: { label: 'Design 1', thumbUrl: cuesCoverUrl, coverUrl: cuesCoverUrl, slideUrl: cuesSlideUrl, spec: CUES_TEMPLATE, theme: CUES_THEME },
+  tca: { label: 'Design 2', thumbUrl: templateUrl, coverUrl: templateUrl, slideUrl: templateUrl, spec: TCA_TEMPLATE, theme: TEMPLATE_THEME },
+}
+
+/**
+ * Template artwork, decoded once per file and reused.
  *
  * Bundled rather than fetched at runtime: it is a fixed part of the design, so
  * a slide must never depend on a network round trip — and Vite fingerprints it,
@@ -40,27 +75,38 @@ import templateUrl from '../assets/carousel-template-tca.png'
  * old gradient when no template arrives, which degrades a slide instead of
  * breaking the only screen that produces anything publishable.
  */
-let templatePromise: Promise<HTMLImageElement | null> | null = null
+const artworkCache = new Map<string, Promise<HTMLImageElement | null>>()
 
-export function loadCarouselTemplate(): Promise<HTMLImageElement | null> {
-  if (!templatePromise) {
-    templatePromise = (async () => {
+function loadArtwork(url: string): Promise<HTMLImageElement | null> {
+  let p = artworkCache.get(url)
+  if (!p) {
+    p = (async () => {
       try {
         const img = new Image()
-        img.src = templateUrl
+        img.src = url
         await img.decode()
         return img
       } catch {
         return null
       }
     })()
+    artworkCache.set(url, p)
   }
-  return templatePromise
+  return p
+}
+
+/** The artwork for one slide of a design: the cover on slide 1, the other background after it. */
+export function loadCarouselTemplate(design: TemplateDesign, position: number): Promise<HTMLImageElement | null> {
+  const d = TEMPLATE_DESIGNS[design]
+  return loadArtwork(position === 1 ? d.coverUrl : d.slideUrl)
 }
 
 /** What a given variant renders at, for laying the preview out before it exists. */
-export function variantDimensions(variant: SlideVariant) {
-  return slideDimensions({ templateImage: variant === 'flat' ? ({} as CanvasImageSource) : null })
+export function variantDimensions(variant: SlideVariant, design: TemplateDesign = DEFAULT_DESIGN) {
+  return slideDimensions({
+    templateImage: variant === 'flat' ? ({} as CanvasImageSource) : null,
+    template: TEMPLATE_DESIGNS[design].spec,
+  })
 }
 import { functionErrorMessage } from './functionError'
 
@@ -123,6 +169,8 @@ export async function fetchSlideBackground(
 
 export type RenderSlideOptions = {
   variant: SlideVariant
+  /** Which designed template a 'flat' slide is drawn on. Defaults to DEFAULT_DESIGN. */
+  design?: TemplateDesign
   quality?: SlideQuality
   brand?: string
   /**
@@ -147,10 +195,11 @@ export async function renderOneSlide(
     background = await fetchSlideBackground(slide, opts.quality ?? 'low')
   }
 
-  // The designed template is now TCA's corporate artwork, which is light and
-  // 4:5. The AI variant keeps the dark square design it was built for.
+  // A designed template is light artwork (CUES square, or TCA's 4:5); the AI
+  // variant keeps the dark square design it was built for.
   const isTemplate = opts.variant === 'flat'
-  const templateImage = isTemplate ? await loadCarouselTemplate() : null
+  const design = TEMPLATE_DESIGNS[opts.design ?? DEFAULT_DESIGN]
+  const templateImage = isTemplate ? await loadCarouselTemplate(opts.design ?? DEFAULT_DESIGN, slide.position) : null
 
   const blob = await renderSlidePng({
     slide,
@@ -158,9 +207,10 @@ export async function renderOneSlide(
     publicationTitle: carousel.title,
     brand: opts.brand ?? 'CUES',
     variant: opts.variant,
-    theme: isTemplate && templateImage ? TEMPLATE_THEME : DEFAULT_THEME,
+    theme: isTemplate && templateImage ? design.theme : DEFAULT_THEME,
     background,
     templateImage,
+    template: design.spec,
   })
 
   return { blob, background }
