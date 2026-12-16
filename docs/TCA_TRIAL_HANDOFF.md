@@ -1788,4 +1788,7 @@ the old template. Review in the browser against the local stack (a local-only us
 local publication row with the 2026-12-10 text, both removed afterwards): the thumbnails
 show, switching redraws all slides at 1080×1350 and back at 1080².
 
-**Not live.** Rollout is a frontend push only, on the operator's go-ahead.
+**Live 2026-12-16** on the operator's go-ahead ("ανέβασε το"): `phase6-frontend-binding`
+fast-forwarded `3223dca..37f34cb` and pushed (this carried 9.10's rollout record too).
+Netlify served `index-CQYRWYgR.js` at 17:24 Athens, byte-identical to the local build; both
+new background assets answer 200. Read-only checks only; no sign-in.
