@@ -1792,3 +1792,72 @@ show, switching redraws all slides at 1080×1350 and back at 1080².
 fast-forwarded `3223dca..37f34cb` and pushed (this carried 9.10's rollout record too).
 Netlify served `index-CQYRWYgR.js` at 17:24 Athens, byte-identical to the local build; both
 new background assets answer 200. Read-only checks only; no sign-in.
+
+**Step 1 of the plan agreed on 2026-12-17: themes drive scoring, and every score shows its
+criteria. Built on branch `dec17-scoring-criteria` (off `abb851c`). NOT live.**
+
+The operator asked, after a read-only review of the whole request (sources Excel found in
+`Downloads/CUES sources and planning TCA intervention.xlsx`: 76 pages, 73 new), to fix (2)
+first, with a UI that shows which criteria a score was made with, a name made of the themes
+themselves (no "set 1"), the same score back when the same themes return (no re-scoring),
+free-text descriptions under each theme, and clear guidance on what can be compared and
+which period is in force.
+
+- Migration `0036_scoring_criteria.sql`:
+  - `scoring_themes.description` (≤ 2000 chars), in the theme snapshot only when set, so a
+    theme without one hashes and renders as before.
+  - **Criteria fingerprint:** `scoring_editorial_key()` = themes (label + description;
+    order, case and spacing ignored) + editorial domain, stored per score as the generated
+    column `scoring_results.editorial_key`. Two scores are comparable when that key, the
+    model snapshot and the prompt version all match. The pass mark is not part of it.
+  - `sync_scoring_criteria()` rotates the production request as soon as Settings differ,
+    and promotes, at no cost, any stored score already made with the current criteria.
+    `queue_scoring` now calls it. Settings call it on every save.
+  - `rescore_scoring_period(from, to)` queues only the posts of the period on earlier
+    criteria.
+  - `read_scoring_jobs` takes an optional window, as `read_anonymize_jobs` did in 0035.
+  - Read side: `current_scoring_criteria`, `scoring_status_for_period`,
+    `post_scoring_history`, `scoring_criteria_history`, `preview_scoring_criteria`,
+    `restore_scoring_criteria` ("Use these again"), and the `scoring_criteria_names` table
+    with `set_scoring_criteria_name` for optional names.
+- `score-worker`:
+  - renders a description as an indented "What counts for this theme:" line under its
+    theme (byte-identical without one, tested);
+  - substitutes placeholders in one pass;
+  - accepts `period_start` / `period_end`.
+  Deploy needed.
+- Frontend:
+  - **Rating:** a criteria strip (themes, domain, pass mark, "in use since", and a
+    three-colour bar for current / earlier / not scored, which doubles as a filter); a
+    "Re-score N with the current criteria" action; a warning when a score ranking mixes
+    criteria; an "earlier criteria" badge with dimmed numbers per row. "Score all" first
+    syncs and queues, then claims only the period.
+  - **Post panel:** a scoring history, "55 with different themes (14 Dec) → 85 with the
+    current criteria".
+  - **Settings:** a description field under each theme; an "unsaved: new criteria" notice;
+    a confirmation on save with counts (posts that become "earlier", posts that get a score
+    back) and an optional name; a "Scoring criteria history" card with "Use these again"
+    and Rename.
+
+**Verified locally:**
+- 38 rolled-back scenarios on a fresh read-only copy of production (1193 posts, 951
+  scores). Among them: returning to the September themes gives all 703 posts their score
+  back with no job created; a pass-mark-only change rotates the request but keeps every
+  score current; a second re-score press creates no duplicates; a non-editor is refused.
+- `db reset` applies 0001–0036 cleanly. Deno suites all pass: score-worker 15 (52 steps),
+  anonymize-worker 35, cluster 20 steps, generate 27, ingest 81, `_admin_rpcs`, new pure
+  tests 7 (the prompt test was shown to fail when the renderer is broken).
+- `npm run build` and `oxlint` clean.
+- The screens were checked in the browser on the copy (30 simulated scores, local only).
+  Screenshots are in `CUES/Screenshots scoring criteria 2026-12-17 (local copy, not live)/`.
+
+**On rollout day, expect this:**
+- Settings say "soil, regenerative" (Gabriele, 2026-12-14). So from the first Score, all
+  703 existing scores show as "earlier criteria", and posts unrelated to soil will score low.
+- 571 jobs queued under the September request are cancelled by the first sync (dead-letter,
+  `request_rotated`, as `queue_scoring` always did). The unscored ones are queued again
+  under the new criteria.
+- The operator decided to email Gabriele only when all the planned steps are done.
+
+Rollout order when approved: 0036 (dry run, then apply) → deploy `score-worker` → push the
+frontend. The old worker keeps working after 0036 (window parameters default to null).
