@@ -1861,3 +1861,53 @@ which period is in force.
 
 Rollout order when approved: 0036 (dry run, then apply) → deploy `score-worker` → push the
 frontend. The old worker keeps working after 0036 (window parameters default to null).
+
+**Preview mode, same day (operator: "a version only I see, each change framed in its own
+colour with its date and an explanation on hover; I approve before the other sees it",
+then "use the existing infrastructure", then "it's fine if I can change the database, I do
+these things anyway").** Also on `dec17-scoring-criteria`, NOT live.
+
+- Migration `0037_preview_mode.sql` adds `editors.preview` (default false). It is display
+  only and no policy lets an editor set it. An admin sets it in SQL for the operator's
+  account.
+- `frontend/src/lib/changes.ts` is the registry of unreleased changes: step, title, date,
+  colour, and a Greek explanation per piece. Step 1 is `scoring-criteria`, violet,
+  `released: false`.
+- `useChange(id)` is true only when the change is released, or when this account previews
+  and its switch is on.
+- `ChangeMark` frames a piece with a dashed outline, a "Βήμα N · date" label and the hover
+  explanation. `ChangesPanel` (bottom right, previewers only) holds the switch (off = see
+  exactly what everyone else sees), the list of changes with "Δείξε" links, and "what
+  changes without showing".
+- Every step-1 path is gated: Rating, the post panel and Settings behave exactly as before
+  for everyone else.
+  - The old Settings save sends no description key.
+  - `0036`'s `set_scoring_themes` now keeps a theme's description when the key is absent, so
+    a save from the old screen cannot wipe what was written in preview. Tested in the
+    browser and in two new scenarios.
+- `useAuth` and Settings read with `select('*')`, so a column that does not exist yet
+  cannot lock everyone out if the frontend ever went up before its migration.
+- `scripts/prod/make_local_load_sql.js` now loads only the columns present in the export,
+  so local-only columns keep their defaults.
+
+**Verified locally:**
+- 40 scenarios on the copy.
+- Deno suites pass on a clean `db reset` (0001–0037): score-worker, `_admin_rpcs`,
+  anonymize-worker, cluster, generate, `_shared`.
+- Build and oxlint clean.
+- Browser, with two local accounts:
+  - the previewer sees frames, explanations and the panel, and the switch returns the old
+    screens;
+  - the non-previewer sees the old screens and no panel;
+  - its Settings save kept a description written "in preview".
+- Screenshots are in `CUES/Screenshots preview mode 2026-12-17 (local copy, not live)/`.
+
+**Release model from now on:**
+1. Each step goes live hidden, with three go-aheads as before: migrations (dry run, then
+   apply), functions, site push. The preview flag also has to be set for the operator.
+2. The operator reviews it in preview.
+3. On "εγκρίνω", flip `released` and push.
+4. Later, remove the old code paths.
+
+Release of step 1 also needs the soil/regenerative warning to Gabriele (operator: email
+only after all steps).
