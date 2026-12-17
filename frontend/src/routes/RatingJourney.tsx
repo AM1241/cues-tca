@@ -6,6 +6,8 @@ import { Button, Modal, Spinner, ErrorNotice } from '../components/ui'
 import { StagePill } from '../components/StagePill'
 import { SingleThemeNotice, ThemeScores } from '../components/ThemeScores'
 import { CriteriaChips, CriteriaStrip, EarlierCriteriaBadge } from '../components/ScoringCriteria'
+import { ChangeMark } from '../components/ChangeMark'
+import { useChange } from '../lib/preview-context'
 import { functionErrorMessage } from '../lib/functionError'
 import { useJourney } from '../lib/journey-context'
 import { fmtDayHeading, fmtDayTime, goesForward, periodBounds, type JourneyPost } from '../lib/journey'
@@ -48,7 +50,10 @@ export function RatingJourney() {
   const [params, setParams] = useSearchParams()
   const tab = (params.get('tab') as Tab) || 'forward'
   const sort = (params.get('sort') as Sort) || 'newest'
-  const criteriaFilter = (params.get('criteria') as CriteriaFilter) || 'all'
+  // Step 1 (scoring criteria): until released, only in preview (lib/changes.ts).
+  // Off, this screen behaves exactly as it did before 0036.
+  const criteriaOn = useChange('scoring-criteria')
+  const criteriaFilter = criteriaOn ? (params.get('criteria') as CriteriaFilter) || 'all' : 'all'
   const [sourceFilter, setSourceFilter] = useState('all')
   const [onlyNew, setOnlyNew] = useState(false)
 
@@ -71,6 +76,10 @@ export function RatingJourney() {
   const [status, setStatus] = useState<PeriodStatus | null>(null)
   const [statusError, setStatusError] = useState<string | null>(null)
   useEffect(() => {
+    if (!criteriaOn) {
+      setStatus(null)
+      return
+    }
     let cancelled = false
     loadPeriodStatus(period)
       .then((s) => !cancelled && (setStatus(s), setStatusError(null)))
@@ -78,7 +87,7 @@ export function RatingJourney() {
     return () => {
       cancelled = true
     }
-  }, [period, posts])
+  }, [period, posts, criteriaOn])
   const criteriaOf = useMemo(() => {
     const m = new Map<string, PostCriteria>()
     for (const p of status?.posts ?? []) m.set(p.id, p)
@@ -161,7 +170,7 @@ export function RatingJourney() {
     const token = sessionData.session?.access_token
     const { from, to } = periodBounds(period)
     const { data, error } = await supabase.functions.invoke('score-worker', {
-      body: { period_start: from, period_end: to },
+      body: criteriaOn ? { period_start: from, period_end: to } : {},
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
     if (error) return { ok: false, message: await functionErrorMessage(error, 'Scoring failed') }
@@ -191,14 +200,16 @@ export function RatingJourney() {
   async function scoreNow() {
     if (scoring) return
     setScoring(true)
-    const prep = await prepare()
-    if (!prep) return setScoring(false)
+    if (criteriaOn) {
+      const prep = await prepare()
+      if (!prep) return setScoring(false)
+    }
     const r = await scoreBatch()
     setScoring(false)
     if (!r.ok) return toast.error(r.message)
     if (r.jobsRead === 0) {
       await refresh()
-      return toast.success('Nothing of this period is waiting to be scored.')
+      return toast.success(criteriaOn ? 'Nothing of this period is waiting to be scored.' : 'Scoring queue is empty — nothing to score.')
     }
     const summary = `${r.scored.length} scored${r.failed ? `, ${r.failed} failed` : ''}`
     if (r.scored.length > 0) toast.success(summary)
@@ -235,10 +246,16 @@ export function RatingJourney() {
       done += here
       setBulk({ done, total: targets.size, note: null, verb })
       if (r.jobsRead === 0) {
-        if (done < targets.size) note = `Nothing more of this period is waiting: ${done} of ${targets.size} done.`
+        if (done < targets.size)
+          note = criteriaOn ? `Nothing more of this period is waiting: ${done} of ${targets.size} done.` : 'The scoring queue is empty.'
         break
       }
       if (done >= targets.size) break
+      // Without a period window (before step 1) the queue can serve other dates.
+      if (!criteriaOn && here === 0) {
+        note = 'The queue is now serving posts outside this period, so scoring stopped here.'
+        break
+      }
     }
     setScoring(false)
     setBulk({ done, total: targets.size, note: note ?? `Done: ${done} of ${targets.size} ${verb}.`, verb })
@@ -250,6 +267,12 @@ export function RatingJourney() {
   async function scoreAll() {
     if (scoring || !posts) return
     setScoring(true)
+    if (!criteriaOn) {
+      // As before step 1: drain the queue for this period's unscored posts.
+      const ids = posts.filter((p) => p.stage === 'unscored').map((p) => p.id)
+      if (ids.length === 0) return setScoring(false)
+      return runScoring(new Set(ids), 'scored')
+    }
     const prep = await prepare()
     if (!prep) return setScoring(false)
     // Read again: the sync may have given some posts their stored score back.
@@ -334,7 +357,10 @@ export function RatingJourney() {
             Each post gets a score from 0 to 100. Posts scoring {ctx.threshold} or more go on to Topics.
           </p>
         </div>
+        {/* The layout lives on this div, not on the mark: without preview the
+            mark renders nothing of its own. */}
         <div className="flex items-center gap-2">
+        <ChangeMark change="scoring-criteria" item="score-buttons" className="flex items-center gap-2">
           <Button onClick={scoreNow} disabled={scoring || queueing} title="Scores the next ten posts in line, newest first">
             Score 10
           </Button>
@@ -350,19 +376,22 @@ export function RatingJourney() {
                 ? 'Scoring…'
                 : `Score all ${unscoredInPeriod} in this period`}
           </Button>
+        </ChangeMark>
         </div>
       </div>
 
       {status ? (
-        <CriteriaStrip
-          status={status}
-          period={period}
-          busy={scoring || queueing}
-          criteriaFilter={criteriaFilter}
-          onFilter={(f) => setParam('criteria', f)}
-          onRescore={() => setConfirmingRescorePeriod(true)}
-        />
-      ) : statusError ? (
+        <ChangeMark change="scoring-criteria" item="rating-strip" className="mb-6 mt-7">
+          <CriteriaStrip
+            status={status}
+            period={period}
+            busy={scoring || queueing}
+            criteriaFilter={criteriaFilter}
+            onFilter={(f) => setParam('criteria', f)}
+            onRescore={() => setConfirmingRescorePeriod(true)}
+          />
+        </ChangeMark>
+      ) : criteriaOn && statusError ? (
         <p className="mb-4 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">
           Could not read the scoring criteria: {statusError}
         </p>
@@ -465,12 +494,14 @@ export function RatingJourney() {
       </div>
 
       {mixedRanking && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-          <p>This ranking mixes scores made with different criteria, which are not comparable.</p>
-          <button className="text-xs font-medium underline" onClick={() => setParam('criteria', 'current')}>
-            Rank the current criteria only
-          </button>
-        </div>
+        <ChangeMark change="scoring-criteria" item="mixed-warning" className="mb-5 mt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+            <p>This ranking mixes scores made with different criteria, which are not comparable.</p>
+            <button className="text-xs font-medium underline" onClick={() => setParam('criteria', 'current')}>
+              Rank the current criteria only
+            </button>
+          </div>
+        </ChangeMark>
       )}
 
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -524,11 +555,18 @@ export function RatingJourney() {
             <Button onClick={() => setConfirmingRescore(true)} disabled={queueing || scoring} className="shrink-0">
               Re-score all…
             </Button>
-            <p className="text-xs text-slate-500">
-              Every post ever collected, in every period, is scored again, and each one is a paid AI call. To bring one
-              period up to date after changing Settings, use <strong>Re-score … with the current criteria</strong> above
-              instead.
-            </p>
+            {criteriaOn ? (
+              <p className="text-xs text-slate-500">
+                Every post ever collected, in every period, is scored again, and each one is a paid AI call. To bring one
+                period up to date after changing Settings, use <strong>Re-score … with the current criteria</strong> above
+                instead.
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Only after changing the themes or the domain in Settings. Every post ever collected is scored again, and
+                each one is a paid AI call.
+              </p>
+            )}
           </div>
         </div>
       </details>
@@ -739,7 +777,9 @@ function PostRow({
               {Math.round(post.score)}
             </span>
             {earlier && criteria ? (
-              <EarlierCriteriaBadge differs={criteria.differs} scoredAt={criteria.scored_at} />
+              <ChangeMark change="scoring-criteria" item="earlier-badge" inline>
+                <EarlierCriteriaBadge differs={criteria.differs} scoredAt={criteria.scored_at} />
+              </ChangeMark>
             ) : (
               post.themeScores && <SingleThemeNotice scores={post.themeScores} />
             )}

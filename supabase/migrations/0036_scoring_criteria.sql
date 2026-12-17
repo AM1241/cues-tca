@@ -129,12 +129,17 @@ begin
   -- existing rows are first moved out of the way.
   update public.scoring_themes set position = -position where position > 0;
 
+  -- A theme sent WITHOUT a "description" key keeps the one it has: a screen
+  -- that does not know about descriptions (the Settings screen before 0036, or
+  -- anyone not in preview) must not wipe what an editor wrote. Sending the key
+  -- with an empty value is how a description is removed.
   insert into public.scoring_themes (theme_id, label, position, active, description)
   select t ->> 'theme_id',
          t ->> 'label',
          (t ->> 'position')::integer,
          coalesce((t ->> 'active')::boolean, true),
-         nullif(btrim(t ->> 'description'), '')
+         case when t ? 'description' then nullif(btrim(t ->> 'description'), '')
+              else (select s.description from public.scoring_themes s where s.theme_id = t ->> 'theme_id') end
   from jsonb_array_elements(p_themes) t
   on conflict (theme_id) do update
     set label = excluded.label,

@@ -13,11 +13,13 @@ import { Export } from './routes/Export'
 import { RatingJourney } from './routes/RatingJourney'
 import { TopicsJourney } from './routes/TopicsJourney'
 import { ReviewJourney } from './routes/ReviewJourney'
+import { PreviewProvider } from './components/PreviewProvider'
+import { ChangesPanel } from './components/ChangesPanel'
 import { readUiVersion, writeUiVersion, type UiVersion } from './lib/uiVersion'
 import { NEW_LAYOUT } from './lib/features'
 
 function App() {
-  const { session, isEditor, loading, signOut } = useAuth()
+  const { session, isEditor, isPreviewer, loading, signOut } = useAuth()
   const [ui, setUi] = useState<UiVersion>(readUiVersion)
   const switchUi = () => {
     const next: UiVersion = ui === 'journey' ? 'classic' : 'journey'
@@ -73,7 +75,10 @@ function App() {
   }
 
   return (
+    <PreviewProvider allowed={isPreviewer}>
     <BrowserRouter>
+      {/* Preview controls: only for accounts with editors.preview (0037). */}
+      <ChangesPanel />
       <Routes>
         <Route
           element={
@@ -99,6 +104,7 @@ function App() {
         </Route>
       </Routes>
     </BrowserRouter>
+    </PreviewProvider>
   )
 }
 

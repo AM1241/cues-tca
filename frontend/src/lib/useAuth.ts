@@ -13,6 +13,9 @@ export type AuthState = {
   // is the real boundary; this only decides what to show, so a stale or wrong
   // client-side value can never grant an edit the backend would refuse.
   isAdmin: boolean
+  // editors.preview (0037): may see unreleased changes (lib/changes.ts).
+  // Display only, like isAdmin.
+  isPreviewer: boolean
   loading: boolean
 }
 
@@ -20,6 +23,7 @@ export function useAuth() {
   const [session, setSession] = useState<Session | null>(null)
   const [isEditor, setIsEditor] = useState<boolean | null>(null)
   const [isAdmin, setIsAdmin] = useState(false)
+  const [isPreviewer, setIsPreviewer] = useState(false)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -42,19 +46,23 @@ export function useAuth() {
     if (!userId) {
       setIsEditor(null)
       setIsAdmin(false)
+      setIsPreviewer(false)
       return
     }
     let cancelled = false
     setIsEditor(null)
+    // `*`, not a column list: a column that does not exist yet (preview,
+    // before 0037 is applied) must not turn every editor into "awaiting access".
     supabase
       .from('editors')
-      .select('user_id, role')
+      .select('*')
       .eq('user_id', userId)
       .maybeSingle()
       .then(({ data }) => {
         if (cancelled) return
         setIsEditor(data !== null)
         setIsAdmin(data?.role === 'admin')
+        setIsPreviewer(data?.preview === true)
       })
     return () => {
       cancelled = true
@@ -69,5 +77,5 @@ export function useAuth() {
     return supabase.auth.signOut()
   }
 
-  return { session, isEditor, isAdmin, loading, signIn, signOut }
+  return { session, isEditor, isAdmin, isPreviewer, loading, signIn, signOut }
 }

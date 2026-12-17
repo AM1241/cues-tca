@@ -14,6 +14,8 @@ import {
 import { Badge, Spinner } from './ui'
 import { StagePill } from './StagePill'
 import { ScoringHistory } from './ScoringCriteria'
+import { ChangeMark } from './ChangeMark'
+import { useChange } from '../lib/preview-context'
 import { loadPostScoringHistory, type ScoreHistoryEntry } from '../lib/scoringCriteria'
 
 type Detail = {
@@ -99,17 +101,19 @@ export function PostJourneyPanel({
   // Every score this post ever had, with its criteria (0036). Optional: the
   // panel works without it if the call fails.
   const [history, setHistory] = useState<ScoreHistoryEntry[]>([])
+  const criteriaOn = useChange('scoring-criteria')
 
   useEffect(() => {
     let cancelled = false
     setHistory([])
+    if (!criteriaOn) return
     loadPostScoringHistory(rawPostId)
       .then((h) => !cancelled && setHistory(h))
       .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [rawPostId])
+  }, [rawPostId, criteriaOn])
 
   useEffect(() => {
     let cancelled = false
@@ -232,7 +236,11 @@ export function PostJourneyPanel({
                         ))}
                       </div>
                       <p className="mt-1 text-xs text-slate-400">The overall score is the highest theme.</p>
-                      <ScoringHistory entries={history} />
+                      {history.length > 0 && (
+                        <ChangeMark change="scoring-criteria" item="post-history" className="mt-5">
+                          <ScoringHistory entries={history} />
+                        </ChangeMark>
+                      )}
                     </>
                   )}
                 </Step>

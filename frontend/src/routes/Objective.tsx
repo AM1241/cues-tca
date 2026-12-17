@@ -3,6 +3,8 @@ import { supabase } from '../lib/supabase'
 import { useToast } from '../components/toast-context'
 import { Spinner, ErrorNotice, Button, Badge, Card, Toggle, Field, TextInput, Modal, type BadgeTone } from '../components/ui'
 import { CriteriaChips } from '../components/ScoringCriteria'
+import { ChangeMark } from '../components/ChangeMark'
+import { useChange } from '../lib/preview-context'
 import { fmtDay } from '../lib/journey'
 import type { Database } from '../lib/database.types'
 import {
@@ -125,18 +127,18 @@ export function Objective() {
   const [preview, setPreview] = useState<Extract<CriteriaPreview, { changes: true }> | null>(null)
   const [newName, setNewName] = useState('')
   const [restoring, setRestoring] = useState<CriteriaHistoryEntry | null>(null)
+  // Step 1 (scoring criteria): until released, only in preview (lib/changes.ts).
+  // Off, this screen saves and shows exactly what it did before 0036.
+  const criteriaOn = useChange('scoring-criteria')
 
   const load = useCallback(async () => {
     const [cfg, themes] = await Promise.all([
       supabase.from('configurations').select('*').eq('id', 'default').single(),
       // Active themes only: retired ones stay in the table so historical
       // results keep resolving their theme_ids, but they are not part of the
-      // objective any more.
-      supabase
-        .from('scoring_themes')
-        .select('theme_id, label, description')
-        .eq('active', true)
-        .order('position'),
+      // objective any more. `*` so the screen still loads where the
+      // description column (0036) does not exist yet.
+      supabase.from('scoring_themes').select('*').eq('active', true).order('position'),
     ])
     if (cfg.error) return setError(cfg.error.message)
     if (themes.error) return setError(themes.error.message)
@@ -150,18 +152,23 @@ export function Objective() {
       setDirty(false)
     }
     // The criteria panels are extras: Settings still works if they fail.
+    if (!criteriaOn) {
+      setCurrent(null)
+      setHistory([])
+      return
+    }
     const [cur, hist] = await Promise.all([loadCurrentCriteria().catch(() => null), loadCriteriaHistory().catch(() => [])])
     setCurrent(cur)
     setHistory(hist)
-  }, [])
+  }, [criteriaOn])
 
   useEffect(() => {
     load()
   }, [load])
 
   const criteriaChanged = useMemo(
-    () => (draft ? criteriaSignature(draft.themes, draft.editorial_domain) !== loadedSignature : false),
-    [draft, loadedSignature],
+    () => (criteriaOn && draft ? criteriaSignature(draft.themes, draft.editorial_domain) !== loadedSignature : false),
+    [criteriaOn, draft, loadedSignature],
   )
 
   function patch(p: Partial<Draft>) {
@@ -173,7 +180,10 @@ export function Objective() {
     return d.themes.map((t, i) => ({
       theme_id: t.theme_id,
       label: t.label,
-      description: t.description.trim() || null,
+      // Without step 1 the key is left out, and set_scoring_themes then keeps
+      // whatever description a theme has (0036): this screen must not wipe one
+      // written in preview.
+      ...(criteriaOn ? { description: t.description.trim() || null } : {}),
       position: i + 1,
       active: true,
     }))
@@ -255,6 +265,13 @@ export function Objective() {
       return toast.error(error.message)
     }
 
+    if (!criteriaOn) {
+      // As before step 1: saved, nothing else.
+      setSaving(false)
+      setDirty(false)
+      return toast.success('Settings saved')
+    }
+
     // Settings take effect at once: scoring switches to these criteria, and any
     // post with a stored score for them gets it back (0036).
     let restored = 0
@@ -321,12 +338,20 @@ export function Objective() {
           </Button>
         </div>
       </div>
-      <p className="mb-6 text-sm text-slate-500">
-        Grouped by which screen a change actually reaches — every group below names it.
-        Nothing is redone on its own: Rating still needs Score, Topics still needs Run
-        clustering. From the moment you save, new scoring uses these settings; posts
-        already scored keep their score until you re-score them on Rating.
-      </p>
+      {criteriaOn ? (
+        <p className="mb-6 text-sm text-slate-500">
+          Grouped by which screen a change actually reaches — every group below names it.
+          Nothing is redone on its own: Rating still needs Score, Topics still needs Run
+          clustering. From the moment you save, new scoring uses these settings; posts
+          already scored keep their score until you re-score them on Rating.
+        </p>
+      ) : (
+        <p className="mb-6 text-sm text-slate-500">
+          Grouped by which screen a change actually reaches — every group below names it.
+          Nothing here takes effect on its own: Rating still needs Score now, Topics still
+          needs Run clustering, on the settings that were active at the time.
+        </p>
+      )}
 
       {/* ============================================================ */}
       <StageHeader
@@ -351,11 +376,16 @@ export function Objective() {
 
       <Section
         title="Themes"
-        hint="The angles Rating scores each item against, within the domain above. Under each theme you can say in your own words what counts for it: the scorer reads it with the theme."
+        hint={
+          criteriaOn
+            ? 'The angles Rating scores each item against, within the domain above. Under each theme you can say in your own words what counts for it: the scorer reads it with the theme.'
+            : 'The angles Rating scores each item against, within the domain above.'
+        }
       >
-        {current && (
+        {criteriaOn && current && (
+          <ChangeMark change="scoring-criteria" item="settings-criteria-box" className="mb-5 mt-5">
           <div
-            className={`mb-4 rounded-md border px-3 py-2 text-xs ${
+            className={`rounded-md border px-3 py-2 text-xs ${
               criteriaChanged ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-slate-50 text-slate-600'
             }`}
           >
@@ -378,7 +408,28 @@ export function Objective() {
               </p>
             )}
           </div>
+          </ChangeMark>
         )}
+        {!criteriaOn && (
+          // As before step 1: the themes as removable chips.
+          <div className="flex flex-wrap gap-2">
+            {draft.themes.map((t) => (
+              <span key={t.theme_id} className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 py-1 pl-3 pr-2 text-sm">
+                {t.label}
+                <Button
+                  variant="ghost"
+                  onClick={() => patch({ themes: draft.themes.filter((x) => x.theme_id !== t.theme_id) })}
+                  className="text-slate-400 hover:text-slate-700"
+                  aria-label={`Remove ${t.label}`}
+                >
+                  ×
+                </Button>
+              </span>
+            ))}
+          </div>
+        )}
+        {criteriaOn && (
+        <ChangeMark change="scoring-criteria" item="settings-descriptions" className="mt-6">
         <div className="space-y-3">
           {draft.themes.map((t, i) => (
             <div key={t.theme_id} className="rounded-md border border-slate-200 p-3">
@@ -419,6 +470,8 @@ export function Objective() {
             </div>
           ))}
         </div>
+        </ChangeMark>
+        )}
         <div className="mt-3 flex gap-2">
           <TextInput
             value={newTheme}
@@ -438,20 +491,24 @@ export function Objective() {
         </div>
         <p className="mt-2 text-xs text-slate-400">
           Removing a theme retires it rather than deleting it — posts already scored
-          keep referring to it, so their history stays readable. Changing a theme, its
-          description or the domain makes new scoring criteria: posts already scored keep
-          their score, marked “earlier criteria” on Rating, until you re-score them.
+          keep referring to it, so their history stays readable.
+          {criteriaOn &&
+            ' Changing a theme, its description or the domain makes new scoring criteria: posts already scored keep their score, marked “earlier criteria” on Rating, until you re-score them.'}
         </p>
       </Section>
 
-      <CriteriaHistoryCard
-        entries={history}
-        currentDomain={current?.domain ?? null}
-        busy={saving}
-        dirty={dirty}
-        onRestore={(e) => (dirty ? toast.error('Save or undo your changes first.') : setRestoring(e))}
-        onRename={rename}
-      />
+      {criteriaOn && history.length > 0 && (
+        <ChangeMark change="scoring-criteria" item="settings-history" className="mb-8">
+          <CriteriaHistoryCard
+            entries={history}
+            currentDomain={current?.domain ?? null}
+            busy={saving}
+            dirty={dirty}
+            onRestore={(e) => (dirty ? toast.error('Save or undo your changes first.') : setRestoring(e))}
+            onRename={rename}
+          />
+        </ChangeMark>
+      )}
 
       {/* ============================================================ */}
       {/*
@@ -722,6 +779,7 @@ export function Objective() {
 
       {preview && (
         <Modal onClose={() => setPreview(null)}>
+          <ChangeMark change="scoring-criteria" item="settings-confirm" className="p-1">
           <h2 className="text-lg font-semibold text-slate-900">Save new scoring criteria?</h2>
           <div className="mt-3 space-y-3 text-sm text-slate-600">
             <div className="rounded-md bg-slate-50 px-3 py-2">
@@ -773,6 +831,7 @@ export function Objective() {
               Save
             </Button>
           </div>
+          </ChangeMark>
         </Modal>
       )}
 
