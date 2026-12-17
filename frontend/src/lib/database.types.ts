@@ -1367,6 +1367,27 @@ export type Database = {
           },
         ]
       }
+      scoring_criteria_names: {
+        Row: {
+          editorial_key: string
+          name: string
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          editorial_key: string
+          name: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          editorial_key?: string
+          name?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
       scoring_dead_letter: {
         Row: {
           attempts: number
@@ -1538,6 +1559,7 @@ export type Database = {
           config_hash: string
           config_snapshot: Json
           created_at: string
+          editorial_key: string | null
           id: string
           idempotency_key: string
           included_in_generation: boolean
@@ -1560,6 +1582,7 @@ export type Database = {
           config_hash: string
           config_snapshot: Json
           created_at?: string
+          editorial_key?: string | null
           id?: string
           idempotency_key: string
           included_in_generation: boolean
@@ -1582,6 +1605,7 @@ export type Database = {
           config_hash?: string
           config_snapshot?: Json
           created_at?: string
+          editorial_key?: string | null
           id?: string
           idempotency_key?: string
           included_in_generation?: boolean
@@ -1620,6 +1644,7 @@ export type Database = {
         Row: {
           active: boolean
           created_at: string
+          description: string | null
           label: string
           position: number
           theme_id: string
@@ -1627,6 +1652,7 @@ export type Database = {
         Insert: {
           active?: boolean
           created_at?: string
+          description?: string | null
           label: string
           position: number
           theme_id: string
@@ -1634,6 +1660,7 @@ export type Database = {
         Update: {
           active?: boolean
           created_at?: string
+          description?: string | null
           label?: string
           position?: number
           theme_id?: string
@@ -1915,6 +1942,7 @@ export type Database = {
         }
         Returns: string
       }
+      current_scoring_criteria: { Args: never; Returns: Json }
       dead_letter_anonymize_job: {
         Args: {
           p_attempts: number
@@ -1970,6 +1998,11 @@ export type Database = {
         }
         Returns: string
       }
+      post_scoring_history: { Args: { p_raw_post_id: string }; Returns: Json }
+      preview_scoring_criteria: {
+        Args: { p_domain: string; p_themes: Json }
+        Returns: Json
+      }
       purge_source: { Args: { p_source_id: string }; Returns: Json }
       queue_scoring: { Args: { p_mode?: string }; Returns: Json }
       read_anonymize_jobs: {
@@ -1981,7 +2014,7 @@ export type Database = {
         }[]
       }
       read_scoring_jobs: {
-        Args: { p_qty: number; p_vt: number }
+        Args: { p_from?: string; p_qty: number; p_to?: string; p_vt: number }
         Returns: {
           message: Json
           msg_id: number
@@ -2062,6 +2095,14 @@ export type Database = {
       }
       reject_brand_suggestion: { Args: { p_id: string }; Returns: undefined }
       requeue_anonymisation: { Args: never; Returns: Json }
+      rescore_scoring_period: {
+        Args: { p_from: string; p_to: string }
+        Returns: Json
+      }
+      restore_scoring_criteria: {
+        Args: { p_editorial_key: string }
+        Returns: Json
+      }
       revive_scoring_job: { Args: { p_job_id: string }; Returns: undefined }
       scoring_apply_aggregation: {
         Args: { p_strategy: string; p_theme_scores: Json }
@@ -2070,10 +2111,20 @@ export type Database = {
       scoring_config_snapshot: { Args: never; Returns: Json }
       scoring_hash_of_snapshot: { Args: { p_snapshot: Json }; Returns: string }
       scoring_prompt_template: { Args: never; Returns: string }
+      scoring_criteria_history: { Args: never; Returns: Json }
+      scoring_editorial_key: { Args: { p_snapshot: Json }; Returns: string }
       scoring_prompt_version: { Args: never; Returns: string }
+      scoring_status_for_period: {
+        Args: { p_from: string; p_to: string }
+        Returns: Json
+      }
       scoring_theme_snapshot: { Args: never; Returns: Json }
       set_current_scoring_result: {
         Args: { p_raw_post_id: string; p_result_id: string }
+        Returns: undefined
+      }
+      set_scoring_criteria_name: {
+        Args: { p_editorial_key: string; p_name: string }
         Returns: undefined
       }
       set_scoring_themes: { Args: { p_themes: Json }; Returns: undefined }
@@ -2085,6 +2136,7 @@ export type Database = {
         }
         Returns: string
       }
+      sync_scoring_criteria: { Args: never; Returns: Json }
       upsert_post_embedding: {
         Args: {
           p_anonymize_result_id: string

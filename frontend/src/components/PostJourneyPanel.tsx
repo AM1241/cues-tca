@@ -13,6 +13,8 @@ import {
 } from '../lib/journey'
 import { Badge, Spinner } from './ui'
 import { StagePill } from './StagePill'
+import { ScoringHistory } from './ScoringCriteria'
+import { loadPostScoringHistory, type ScoreHistoryEntry } from '../lib/scoringCriteria'
 
 type Detail = {
   id: string
@@ -94,6 +96,20 @@ export function PostJourneyPanel({
   const [error, setError] = useState<string | null>(null)
   const [showOriginal, setShowOriginal] = useState(false)
   const [showAnonymised, setShowAnonymised] = useState(false)
+  // Every score this post ever had, with its criteria (0036). Optional: the
+  // panel works without it if the call fails.
+  const [history, setHistory] = useState<ScoreHistoryEntry[]>([])
+
+  useEffect(() => {
+    let cancelled = false
+    setHistory([])
+    loadPostScoringHistory(rawPostId)
+      .then((h) => !cancelled && setHistory(h))
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [rawPostId])
 
   useEffect(() => {
     let cancelled = false
@@ -216,6 +232,7 @@ export function PostJourneyPanel({
                         ))}
                       </div>
                       <p className="mt-1 text-xs text-slate-400">The overall score is the highest theme.</p>
+                      <ScoringHistory entries={history} />
                     </>
                   )}
                 </Step>

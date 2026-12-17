@@ -8,8 +8,10 @@
  * own the state machine (`complete_scoring_job` / `record_scoring_failure` /
  * dead-letter is reached automatically after 3 failures).
  *
- *   { "batch_size": 1..25? }   // default 10; browser callers are capped lower,
+ *   { "batch_size": 1..25?,    // default 10; browser callers are capped lower,
  *                              // see MANUAL_BATCH_CAP
+ *     "period_start": iso?,    // with period_end: only posts published in
+ *     "period_end": iso? }     // [period_start, period_end) — 0036
  *
  * Dual auth (cron / backfill secret, or an admin editor's token) — scoring is
  * still driven entirely by the queue, never per post; the browser path only
@@ -33,6 +35,7 @@ import { authenticate, type Actor } from "../_shared/auth.ts";
 import { serviceClient } from "../_shared/db.ts";
 import { RequestError } from "../_shared/errors.ts";
 import { callOpenAi, OpenAiError, type CallOpenAiOptions } from "../_shared/openai.ts";
+import { parsePeriod } from "../_shared/period.ts";
 import { buildScoringPrompt, buildScoringSchema } from "./prompt.ts";
 import {
   completeJob,
@@ -226,12 +229,14 @@ export async function handleScoreWorker(req: Request, deps: ScoreWorkerDeps = {}
 
     // The batch ceiling depends on who is calling: see MANUAL_BATCH_CAP.
     const batchSize = parseBatchSize(body as Record<string, unknown>, actor.kind);
+    // Optional working period (0036): only posts published in it are claimed.
+    const period = parsePeriod(body as Record<string, unknown>);
 
     const apiKey = Deno.env.get("OPENAI_API_KEY");
     if (!apiKey) throw new RequestError(500, "OPENAI_API_KEY is not configured.");
 
     const db = deps.db ?? serviceClient();
-    const messages = await readJobs(db, batchSize);
+    const messages = await readJobs(db, batchSize, undefined, period);
 
     const requestCache = new Map<string, ScoringRequestRow>();
     // Requests this batch has itself circuit-broken. Checked before every

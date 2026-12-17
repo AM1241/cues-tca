@@ -1,8 +1,23 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../components/toast-context'
-import { Spinner, ErrorNotice, Button, Badge, Card, Toggle, Field, TextInput, type BadgeTone } from '../components/ui'
+import { Spinner, ErrorNotice, Button, Badge, Card, Toggle, Field, TextInput, Modal, type BadgeTone } from '../components/ui'
+import { CriteriaChips } from '../components/ScoringCriteria'
+import { fmtDay } from '../lib/journey'
 import type { Database } from '../lib/database.types'
+import {
+  criteriaTitle,
+  criteriaTooltip,
+  loadCriteriaHistory,
+  loadCurrentCriteria,
+  previewCriteria,
+  restoreCriteria,
+  setCriteriaName,
+  syncCriteria,
+  type CriteriaHistoryEntry,
+  type CriteriaPreview,
+  type CurrentCriteria,
+} from '../lib/scoringCriteria'
 
 type Config = Database['public']['Tables']['configurations']['Row']
 
@@ -12,7 +27,22 @@ type Config = Database['public']['Tables']['configurations']['Row']
 // scorer carried on scoring it. scoring_themes is the source of truth because
 // its theme_ids are immutable and referenced by every stored result;
 // configurations.themes is now a mirror the RPC refreshes. See 0019.
-type Theme = { theme_id: string; label: string }
+// description: what counts for the theme, in the editor's words (0036).
+type Theme = { theme_id: string; label: string; description: string }
+
+const MAX_DESCRIPTION = 2000
+
+/**
+ * The scoring criteria an editor controls, as one comparable string: themes
+ * (label + description, order/case/spacing ignored) and the domain. The same
+ * rule as scoring_editorial_key in 0036, so "unsaved: new criteria" here means
+ * exactly what the database will decide on save.
+ */
+function criteriaSignature(themes: Theme[], domain: string): string {
+  const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+  const parts = themes.map((t) => `${norm(t.label)}\u0001${norm(t.description)}`).sort()
+  return `${parts.join('\u0002')}\u0003${norm(domain)}`
+}
 
 // The single editorial config row (id='default'). RLS in 0002 lets editors SELECT
 // and UPDATE it, but not insert or delete: the pipeline assumes it always exists.
@@ -87,32 +117,100 @@ export function Objective() {
   const [dirty, setDirty] = useState(false)
   const [newTheme, setNewTheme] = useState('')
 
-  useEffect(() => {
-    async function load() {
-      const [cfg, themes] = await Promise.all([
-        supabase.from('configurations').select('*').eq('id', 'default').single(),
-        // Active themes only: retired ones stay in the table so historical
-        // results keep resolving their theme_ids, but they are not part of the
-        // objective any more.
-        supabase
-          .from('scoring_themes')
-          .select('theme_id, label')
-          .eq('active', true)
-          .order('position'),
-      ])
-      if (cfg.error) return setError(cfg.error.message)
-      if (themes.error) return setError(themes.error.message)
-      if (cfg.data) setDraft(toDraft(cfg.data, themes.data ?? []))
+  // Scoring criteria (0036): what is in force, every set ever used, and the
+  // signature of what was loaded, to tell when the draft makes new criteria.
+  const [current, setCurrent] = useState<CurrentCriteria | null>(null)
+  const [history, setHistory] = useState<CriteriaHistoryEntry[]>([])
+  const [loadedSignature, setLoadedSignature] = useState('')
+  const [preview, setPreview] = useState<Extract<CriteriaPreview, { changes: true }> | null>(null)
+  const [newName, setNewName] = useState('')
+  const [restoring, setRestoring] = useState<CriteriaHistoryEntry | null>(null)
+
+  const load = useCallback(async () => {
+    const [cfg, themes] = await Promise.all([
+      supabase.from('configurations').select('*').eq('id', 'default').single(),
+      // Active themes only: retired ones stay in the table so historical
+      // results keep resolving their theme_ids, but they are not part of the
+      // objective any more.
+      supabase
+        .from('scoring_themes')
+        .select('theme_id, label, description')
+        .eq('active', true)
+        .order('position'),
+    ])
+    if (cfg.error) return setError(cfg.error.message)
+    if (themes.error) return setError(themes.error.message)
+    if (cfg.data) {
+      const d = toDraft(
+        cfg.data,
+        (themes.data ?? []).map((t) => ({ theme_id: t.theme_id, label: t.label, description: t.description ?? '' })),
+      )
+      setDraft(d)
+      setLoadedSignature(criteriaSignature(d.themes, d.editorial_domain))
+      setDirty(false)
     }
-    load()
+    // The criteria panels are extras: Settings still works if they fail.
+    const [cur, hist] = await Promise.all([loadCurrentCriteria().catch(() => null), loadCriteriaHistory().catch(() => [])])
+    setCurrent(cur)
+    setHistory(hist)
   }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const criteriaChanged = useMemo(
+    () => (draft ? criteriaSignature(draft.themes, draft.editorial_domain) !== loadedSignature : false),
+    [draft, loadedSignature],
+  )
 
   function patch(p: Partial<Draft>) {
     setDraft((d) => (d ? { ...d, ...p } : d))
     setDirty(true)
   }
 
+  function themesPayload(d: Draft) {
+    return d.themes.map((t, i) => ({
+      theme_id: t.theme_id,
+      label: t.label,
+      description: t.description.trim() || null,
+      position: i + 1,
+      active: true,
+    }))
+  }
+
+  /**
+   * Save, asking first when the themes or the domain make new scoring
+   * criteria: how many posts will then carry a score from earlier criteria,
+   * and how many get a stored score back.
+   */
   async function save() {
+    if (!draft) return
+    if (draft.themes.some((t) => t.description.length > MAX_DESCRIPTION)) {
+      return toast.error(`A theme description can be at most ${MAX_DESCRIPTION} characters.`)
+    }
+    if (criteriaChanged) {
+      setSaving(true)
+      try {
+        const p = await previewCriteria(
+          draft.themes.map((t) => ({ label: t.label, description: t.description.trim() || undefined })),
+          draft.editorial_domain.trim(),
+        )
+        setSaving(false)
+        if (p.changes) {
+          setNewName(p.name ?? '')
+          setPreview(p)
+          return
+        }
+      } catch (e) {
+        setSaving(false)
+        return toast.error((e as Error).message)
+      }
+    }
+    await doSave(null)
+  }
+
+  async function doSave(nameForNewCriteria: string | null) {
     if (!draft) return
     setSaving(true)
     setError(null)
@@ -126,12 +224,7 @@ export function Objective() {
     // it retires dropped themes rather than deleting ids that stored results
     // still reference.
     const { error: themesError } = await supabase.rpc('set_scoring_themes', {
-      p_themes: draft.themes.map((t, i) => ({
-        theme_id: t.theme_id,
-        label: t.label,
-        position: i + 1,
-        active: true,
-      })),
+      p_themes: themesPayload(draft),
     })
     if (themesError) {
       setSaving(false)
@@ -157,11 +250,58 @@ export function Objective() {
         company_aliases: aliases,
       })
       .eq('id', 'default')
+    if (error) {
+      setSaving(false)
+      return toast.error(error.message)
+    }
+
+    // Settings take effect at once: scoring switches to these criteria, and any
+    // post with a stored score for them gets it back (0036).
+    let restored = 0
+    try {
+      const sync = await syncCriteria()
+      restored = sync.restored
+      if (nameForNewCriteria !== null) await setCriteriaName(sync.editorial_key, nameForNewCriteria)
+    } catch (e) {
+      setSaving(false)
+      await load()
+      return toast.error(`Settings saved, but scoring could not switch to them: ${(e as Error).message}`)
+    }
     setSaving(false)
-    if (error) toast.error(error.message)
-    else {
-      setDirty(false)
+    await load()
+    if (nameForNewCriteria !== null) {
+      toast.success(
+        `Settings saved. New posts are scored with the new criteria${
+          restored > 0 ? `; ${restored} post${restored === 1 ? '' : 's'} got back a score already made with them` : ''
+        }.`,
+      )
+    } else {
       toast.success('Settings saved')
+    }
+  }
+
+  async function confirmRestore(entry: CriteriaHistoryEntry) {
+    setRestoring(null)
+    setSaving(true)
+    try {
+      const r = await restoreCriteria(entry.editorial_key)
+      await load()
+      toast.success(
+        `Using these criteria again. ${r.restored} post${r.restored === 1 ? '' : 's'} got ${r.restored === 1 ? 'its' : 'their'} score for them back, with no new AI calls.`,
+      )
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function rename(entry: CriteriaHistoryEntry, name: string) {
+    try {
+      await setCriteriaName(entry.editorial_key, name)
+      await load()
+    } catch (e) {
+      toast.error((e as Error).message)
     }
   }
 
@@ -183,8 +323,9 @@ export function Objective() {
       </div>
       <p className="mb-6 text-sm text-slate-500">
         Grouped by which screen a change actually reaches — every group below names it.
-        Nothing here takes effect on its own: Rating still needs Score now, Topics still
-        needs Run clustering, on the settings that were active at the time.
+        Nothing is redone on its own: Rating still needs Score, Topics still needs Run
+        clustering. From the moment you save, new scoring uses these settings; posts
+        already scored keep their score until you re-score them on Rating.
       </p>
 
       {/* ============================================================ */}
@@ -210,28 +351,72 @@ export function Objective() {
 
       <Section
         title="Themes"
-        hint="The angles Rating scores each item against, within the domain above."
+        hint="The angles Rating scores each item against, within the domain above. Under each theme you can say in your own words what counts for it: the scorer reads it with the theme."
       >
-        <div className="flex flex-wrap gap-2">
-          {draft.themes.map((t) => (
-            <span
-              key={t.theme_id}
-              className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 py-1 pl-3 pr-2 text-sm"
-            >
-              {t.label}
-              <Button
-                variant="ghost"
-                onClick={() =>
-                  patch({
-                    themes: draft.themes.filter((x) => x.theme_id !== t.theme_id),
-                  })
-                }
-                className="text-slate-400 hover:text-slate-700"
-                aria-label={`Remove ${t.label}`}
-              >
-                ×
-              </Button>
-            </span>
+        {current && (
+          <div
+            className={`mb-4 rounded-md border px-3 py-2 text-xs ${
+              criteriaChanged ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-slate-50 text-slate-600'
+            }`}
+          >
+            {criteriaChanged ? (
+              <p>
+                <span className="font-semibold">Unsaved: these changes make new scoring criteria.</span> On Save you will see
+                how many scored posts this affects before anything changes.
+              </p>
+            ) : (
+              <p title={criteriaTooltip(current)}>
+                <span className="font-semibold text-slate-700">Scoring criteria in use</span>
+                {current.name ? ` · ${current.name}` : ''}
+                {current.applied && current.since
+                  ? ` · since ${fmtDay(current.since)}`
+                  : ' · Rating switches to them at the next Score'}
+                {' · '}
+                <a href="#criteria-history" className="underline hover:text-slate-900">
+                  history
+                </a>
+              </p>
+            )}
+          </div>
+        )}
+        <div className="space-y-3">
+          {draft.themes.map((t, i) => (
+            <div key={t.theme_id} className="rounded-md border border-slate-200 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium text-slate-900">{t.label}</span>
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    patch({
+                      themes: draft.themes.filter((x) => x.theme_id !== t.theme_id),
+                    })
+                  }
+                  className="px-1 text-slate-400 hover:text-slate-700"
+                  aria-label={`Remove ${t.label}`}
+                  title="Remove this theme"
+                >
+                  ×
+                </Button>
+              </div>
+              <textarea
+                value={t.description}
+                onChange={(e) => {
+                  const next = [...draft.themes]
+                  next[i] = { ...next[i], description: e.target.value }
+                  patch({ themes: next })
+                }}
+                rows={t.description.length > 160 ? 4 : 2}
+                maxLength={MAX_DESCRIPTION}
+                placeholder="What counts for this theme (optional), in your own words: keywords, examples, what to leave out…"
+                className="mt-2 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm placeholder:text-slate-400"
+                aria-label={`What counts for ${t.label}`}
+              />
+              {t.description.length > MAX_DESCRIPTION * 0.8 && (
+                <p className="mt-0.5 text-right text-[11px] text-slate-400">
+                  {t.description.length} / {MAX_DESCRIPTION}
+                </p>
+              )}
+            </div>
           ))}
         </div>
         <div className="mt-3 flex gap-2">
@@ -244,7 +429,7 @@ export function Objective() {
               const label = newTheme.trim()
               const theme_id = toThemeId(label)
               if (theme_id && !draft.themes.some((x) => x.theme_id === theme_id))
-                patch({ themes: [...draft.themes, { theme_id, label }] })
+                patch({ themes: [...draft.themes, { theme_id, label, description: '' }] })
               setNewTheme('')
             }}
             placeholder="Add a theme and press Enter"
@@ -253,9 +438,20 @@ export function Objective() {
         </div>
         <p className="mt-2 text-xs text-slate-400">
           Removing a theme retires it rather than deleting it — posts already scored
-          keep referring to it, so their history stays readable.
+          keep referring to it, so their history stays readable. Changing a theme, its
+          description or the domain makes new scoring criteria: posts already scored keep
+          their score, marked “earlier criteria” on Rating, until you re-score them.
         </p>
       </Section>
+
+      <CriteriaHistoryCard
+        entries={history}
+        currentDomain={current?.domain ?? null}
+        busy={saving}
+        dirty={dirty}
+        onRestore={(e) => (dirty ? toast.error('Save or undo your changes first.') : setRestoring(e))}
+        onRename={rename}
+      />
 
       {/* ============================================================ */}
       {/*
@@ -523,6 +719,230 @@ export function Objective() {
           />
         </div>
       </Section>
+
+      {preview && (
+        <Modal onClose={() => setPreview(null)}>
+          <h2 className="text-lg font-semibold text-slate-900">Save new scoring criteria?</h2>
+          <div className="mt-3 space-y-3 text-sm text-slate-600">
+            <div className="rounded-md bg-slate-50 px-3 py-2">
+              <p className="mb-1 text-xs text-slate-500">New criteria</p>
+              <CriteriaChips themes={draft.themes.map((t) => ({ label: t.label, description: t.description.trim() || undefined }))} />
+              {draft.editorial_domain.trim() !== (current?.domain ?? '').trim() && (
+                <p className="mt-1 text-xs text-slate-500">Domain: {draft.editorial_domain.trim()}</p>
+              )}
+            </div>
+            <ul className="list-disc space-y-1.5 pl-5">
+              <li>
+                <strong>{preview.posts_current}</strong> post{preview.posts_current === 1 ? '' : 's'} scored with the
+                current criteria ({preview.posts_current_last_30_days} published in the last 30 days) will show as{' '}
+                <em>earlier criteria</em> on Rating. Their scores are kept in each post's history.
+              </li>
+              {preview.posts_restorable > 0 && (
+                <li>
+                  <strong>{preview.posts_restorable}</strong> post{preview.posts_restorable === 1 ? ' has' : 's have'} been
+                  scored with these criteria before and get that score back now, at no cost.
+                </li>
+              )}
+              <li>
+                New posts are scored with the new criteria. To bring a period up to date, use <em>Re-score</em> on
+                Rating; nothing is re-scored by itself.
+              </li>
+            </ul>
+            <Field label="Name these criteria (optional)">
+              <TextInput
+                value={newName}
+                maxLength={80}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="e.g. Soil focus — left empty, the themes are shown instead"
+              />
+            </Field>
+          </div>
+          <div className="mt-6 flex justify-end gap-3">
+            <Button variant="ghost" className="px-4 py-2" onClick={() => setPreview(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={saving}
+              onClick={() => {
+                setPreview(null)
+                doSave(newName.trim())
+              }}
+            >
+              Save
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {restoring && (
+        <Modal onClose={() => setRestoring(null)}>
+          <h2 className="text-lg font-semibold text-slate-900">Use these criteria again?</h2>
+          <div className="mt-3 space-y-3 text-sm text-slate-600">
+            <div className="rounded-md bg-slate-50 px-3 py-2">
+              {restoring.name && <p className="mb-1 text-sm font-medium text-slate-800">{restoring.name}</p>}
+              <CriteriaChips themes={restoring.themes} />
+              {restoring.domain && <p className="mt-1 text-xs text-slate-500">Domain: {restoring.domain}</p>}
+            </div>
+            <p>
+              The themes, their descriptions and the domain in Settings become these again, and every post once scored
+              with them uses that score again, with no new AI calls
+              {restoring.posts_scored > restoring.posts_current ? (
+                <>
+                  : <strong>{restoring.posts_scored - restoring.posts_current}</strong> post
+                  {restoring.posts_scored - restoring.posts_current === 1 ? ' gets its' : 's get their'} score back now
+                  {restoring.posts_current > 0 && `, ${restoring.posts_current} still have it`}.
+                </>
+              ) : (
+                '.'
+              )}
+            </p>
+            <p className="text-xs text-slate-500">
+              Scores made with the criteria in use now are kept, and come back the same way if you return to them.
+            </p>
+          </div>
+          <div className="mt-6 flex justify-end gap-3">
+            <Button variant="ghost" className="px-4 py-2" onClick={() => setRestoring(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="md" onClick={() => confirmRestore(restoring)}>
+              Use these again
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Every set of scoring criteria production scoring has used, newest first,
+ * with the one in force on top. A set with no post carrying its scores any
+ * more (an early test, say) is folded away under "older".
+ */
+function CriteriaHistoryCard({
+  entries,
+  currentDomain,
+  busy,
+  dirty,
+  onRestore,
+  onRename,
+}: {
+  entries: CriteriaHistoryEntry[]
+  currentDomain: string | null
+  busy: boolean
+  dirty: boolean
+  onRestore: (e: CriteriaHistoryEntry) => void
+  onRename: (e: CriteriaHistoryEntry, name: string) => void
+}) {
+  const [showOlder, setShowOlder] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [nameDraft, setNameDraft] = useState('')
+  if (entries.length === 0) return null
+  const main = entries.filter((e) => e.is_current || e.posts_current > 0)
+  const older = entries.filter((e) => !e.is_current && e.posts_current === 0)
+  const shown = showOlder ? [...main, ...older] : main
+
+  return (
+    <div id="criteria-history">
+    <Card className="mb-6">
+      <h2 className="font-semibold">Scoring criteria history</h2>
+      <p className="mb-3 mt-0.5 text-sm text-slate-500">
+        Every set of themes Rating has scored with. Scores made with the same criteria are comparable. Going back to a
+        set brings its scores back without new AI calls.
+      </p>
+      <ul className="divide-y divide-slate-100 rounded-md border border-slate-200">
+        {shown.map((e) => (
+          <li key={e.editorial_key} className={`px-3 py-2.5 ${e.is_current ? 'bg-emerald-50/50' : ''}`}>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0" title={criteriaTooltip(e)}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${e.is_current ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                  {e.name && <span className="text-sm font-semibold text-slate-900">{e.name}</span>}
+                  <CriteriaChips themes={e.themes} max={4} />
+                  {e.is_current && (
+                    <span className="rounded bg-slate-900 px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-white">
+                      in use
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                  {e.last_scored
+                    ? `Scored with: ${fmtDay(e.first_scored!)}${
+                        fmtDay(e.first_scored!) !== fmtDay(e.last_scored) ? ` – ${fmtDay(e.last_scored)}` : ''
+                      }`
+                    : 'Not used for scoring yet'}
+                  {' · '}
+                  {e.posts_current} post{e.posts_current === 1 ? '' : 's'} carry a score from it now
+                  {(() => {
+                    const n = e.themes.filter((t) => t.description).length
+                    return n > 0 ? ` · ${n} theme${n === 1 ? '' : 's'} with a description` : ''
+                  })()}
+                  {e.domain && e.domain.trim() !== (currentDomain ?? '').trim() && ` · domain: ${e.domain}`}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-3 text-xs">
+                <button
+                  className="text-slate-500 underline hover:text-slate-900"
+                  onClick={() => {
+                    setEditing(e.editorial_key)
+                    setNameDraft(e.name ?? '')
+                  }}
+                >
+                  {e.name ? 'Rename' : 'Name'}
+                </button>
+                {e.can_restore && (
+                  <Button
+                    onClick={() => onRestore(e)}
+                    disabled={busy}
+                    title={dirty ? 'Save or undo your changes first' : `Put these themes back in Settings: ${criteriaTitle(e, 6)}`}
+                  >
+                    Use these again
+                  </Button>
+                )}
+              </div>
+            </div>
+            {editing === e.editorial_key && (
+              <div className="mt-2 flex gap-2">
+                <TextInput
+                  autoFocus
+                  value={nameDraft}
+                  maxLength={80}
+                  onChange={(ev) => setNameDraft(ev.target.value)}
+                  onKeyDown={(ev) => {
+                    if (ev.key === 'Enter') {
+                      setEditing(null)
+                      onRename(e, nameDraft.trim())
+                    }
+                    if (ev.key === 'Escape') setEditing(null)
+                  }}
+                  placeholder="A short name; empty shows the themes"
+                  className="flex-1 py-1.5 text-sm"
+                />
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setEditing(null)
+                    onRename(e, nameDraft.trim())
+                  }}
+                >
+                  Save name
+                </Button>
+                <Button variant="ghost" className="px-2" onClick={() => setEditing(null)}>
+                  Cancel
+                </Button>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {older.length > 0 && (
+        <button className="mt-2 text-xs text-slate-500 underline hover:text-slate-900" onClick={() => setShowOlder((v) => !v)}>
+          {showOlder ? 'Hide older criteria' : `Show ${older.length} older (no post carries their scores now)`}
+        </button>
+      )}
+    </Card>
     </div>
   )
 }

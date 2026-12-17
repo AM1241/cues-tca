@@ -1,5 +1,7 @@
 /** scoring_jobs queue + scoring_requests lifecycle wrappers. */
 import type { SupabaseClient } from "jsr:@supabase/supabase-js@2.110.8";
+import type { PublishedWindow } from "../_shared/period.ts";
+import type { ThemeSnapshotEntry } from "./prompt.ts";
 
 export interface QueueMessage {
   msg_id: number;
@@ -14,12 +16,23 @@ export interface QueueMessage {
  * or the message becomes visible again while still being worked. */
 export const VISIBILITY_TIMEOUT_SECONDS = 120;
 
+/**
+ * With a window, only jobs whose post was published in [from, to) are claimed
+ * (0036): "Re-score" in a period must not wait behind hundreds of unscored
+ * posts from other dates. Without one, the 0031 behaviour, unchanged.
+ */
 export async function readJobs(
   db: SupabaseClient,
   qty: number,
   vt: number = VISIBILITY_TIMEOUT_SECONDS,
+  window: PublishedWindow | null = null,
 ): Promise<QueueMessage[]> {
-  const { data, error } = await db.rpc("read_scoring_jobs", { p_vt: vt, p_qty: qty });
+  const args: Record<string, unknown> = { p_vt: vt, p_qty: qty };
+  if (window) {
+    args.p_from = window.from;
+    args.p_to = window.to;
+  }
+  const { data, error } = await db.rpc("read_scoring_jobs", args);
   if (error) throw new Error(`read_scoring_jobs failed: ${error.message}`);
   return (data ?? []) as QueueMessage[];
 }
@@ -32,7 +45,7 @@ export interface ScoringRequestRow {
   prompt_version: string;
   prompt_template: string;
   config_snapshot: {
-    themes: { theme_id: string; label: string; position: number }[];
+    themes: ThemeSnapshotEntry[];
     min_relevance_score: number;
     /** Absent on requests created before 0019; see index.ts for the fallback. */
     editorial_domain?: string;

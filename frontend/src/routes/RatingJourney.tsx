@@ -5,12 +5,16 @@ import { useToast } from '../components/toast-context'
 import { Button, Modal, Spinner, ErrorNotice } from '../components/ui'
 import { StagePill } from '../components/StagePill'
 import { SingleThemeNotice, ThemeScores } from '../components/ThemeScores'
+import { CriteriaChips, CriteriaStrip, EarlierCriteriaBadge } from '../components/ScoringCriteria'
 import { functionErrorMessage } from '../lib/functionError'
 import { useJourney } from '../lib/journey-context'
-import { fmtDayHeading, fmtDayTime, goesForward, type JourneyPost } from '../lib/journey'
+import { fmtDayHeading, fmtDayTime, goesForward, periodBounds, type JourneyPost } from '../lib/journey'
+import { loadPeriodStatus, rescorePeriod, type Differs, type PeriodStatus } from '../lib/scoringCriteria'
 
 type Tab = 'forward' | 'stopped' | 'unscored' | 'all'
 type Sort = 'newest' | 'score'
+type CriteriaFilter = 'all' | 'current' | 'earlier'
+type PostCriteria = { state: 'current' | 'earlier' | 'unscored'; differs: Differs[]; scored_at: string | null }
 
 const TABS: { key: Tab; label: string; hint: string }[] = [
   { key: 'forward', label: 'Going forward', hint: 'Selected: these go on to Topics' },
@@ -39,30 +43,52 @@ function dayKey(iso: string): string {
  * Collect brought, and where it went next.
  */
 export function RatingJourney() {
-  const { posts, ctx, error, refresh, openPost } = useJourney()
+  const { posts, ctx, error, refresh, openPost, period } = useJourney()
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const tab = (params.get('tab') as Tab) || 'forward'
   const sort = (params.get('sort') as Sort) || 'newest'
+  const criteriaFilter = (params.get('criteria') as CriteriaFilter) || 'all'
   const [sourceFilter, setSourceFilter] = useState('all')
   const [onlyNew, setOnlyNew] = useState(false)
 
   const [scoring, setScoring] = useState(false)
   const [queueing, setQueueing] = useState(false)
   const [confirmingRescore, setConfirmingRescore] = useState(false)
+  const [confirmingRescorePeriod, setConfirmingRescorePeriod] = useState(false)
   const [confirmingAll, setConfirmingAll] = useState(false)
   const [justScored, setJustScored] = useState<string[]>([])
-  // Progress of "Score all"; note says how it ended.
-  const [bulk, setBulk] = useState<{ done: number; total: number; note: string | null } | null>(null)
+  // Progress of "Score all" / "Re-score"; note says how it ended.
+  const [bulk, setBulk] = useState<{ done: number; total: number; note: string | null; verb: string } | null>(null)
   const stopRef = useRef(false)
   // Leaving the screen stops the loop after the batch in flight.
   useEffect(() => () => {
     stopRef.current = true
   }, [])
 
+  // Which criteria each post of the period was scored with (0036). Re-read
+  // whenever the posts are, so it never disagrees with the list.
+  const [status, setStatus] = useState<PeriodStatus | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    loadPeriodStatus(period)
+      .then((s) => !cancelled && (setStatus(s), setStatusError(null)))
+      .catch((e: Error) => !cancelled && setStatusError(e.message))
+    return () => {
+      cancelled = true
+    }
+  }, [period, posts])
+  const criteriaOf = useMemo(() => {
+    const m = new Map<string, PostCriteria>()
+    for (const p of status?.posts ?? []) m.set(p.id, p)
+    return m
+  }, [status])
+
   function setParam(key: string, value: string) {
     const next = new URLSearchParams(params)
-    next.set(key, value)
+    if (key === 'criteria' && value === 'all') next.delete(key)
+    else next.set(key, value)
     setParams(next, { replace: true })
   }
 
@@ -71,9 +97,12 @@ export function RatingJourney() {
   const base = useMemo(
     () =>
       (posts ?? []).filter(
-        (p) => (sourceFilter === 'all' || p.source_name === sourceFilter) && (!onlyNew || p.isNew),
+        (p) =>
+          (sourceFilter === 'all' || p.source_name === sourceFilter) &&
+          (!onlyNew || p.isNew) &&
+          (criteriaFilter === 'all' || criteriaOf.get(p.id)?.state === criteriaFilter),
       ),
-    [posts, sourceFilter, onlyNew],
+    [posts, sourceFilter, onlyNew, criteriaFilter, criteriaOf],
   )
   const counts = useMemo(() => {
     const c: Record<Tab, number> = { forward: 0, stopped: 0, unscored: 0, all: base.length }
@@ -93,9 +122,16 @@ export function RatingJourney() {
     return list // already newest first
   }, [base, tab, sort])
 
+  // A ranking by score that mixes criteria compares numbers that do not compare.
+  const mixedRanking =
+    sort === 'score' &&
+    visible.some((p) => criteriaOf.get(p.id)?.state === 'current') &&
+    visible.some((p) => criteriaOf.get(p.id)?.state === 'earlier')
+
   const newCount = (posts ?? []).filter((p) => p.isNew).length
   // Score all works on the whole period, whatever the source / NEW filters show.
   const unscoredInPeriod = (posts ?? []).filter((p) => p.stage === 'unscored').length
+  const earlierInPeriod = status?.counts.earlier ?? 0
   const scoredSet = useMemo(() => new Set(justScored), [justScored])
 
   // What the last Score now did, said in terms of this screen.
@@ -112,9 +148,10 @@ export function RatingJourney() {
   // ---------------------------------------------------------------------------
 
   /**
-   * One call to score-worker: at most ten jobs, never-scored posts first and
-   * newest first (0031). The cap is server policy (MANUAL_BATCH_CAP), so the
-   * browser never sends a batch size; "Score all" below is many of these calls.
+   * One call to score-worker: at most ten jobs of the working period,
+   * never-scored posts first and newest first (0031, 0036). The cap is server
+   * policy (MANUAL_BATCH_CAP), so the browser never sends a batch size; "Score
+   * all" below is many of these calls.
    */
   async function scoreBatch(): Promise<
     | { ok: true; jobsRead: number; scored: string[]; failed: number }
@@ -122,8 +159,9 @@ export function RatingJourney() {
   > {
     const { data: sessionData } = await supabase.auth.getSession()
     const token = sessionData.session?.access_token
+    const { from, to } = periodBounds(period)
     const { data, error } = await supabase.functions.invoke('score-worker', {
-      body: {},
+      body: { period_start: from, period_end: to },
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
     if (error) return { ok: false, message: await functionErrorMessage(error, 'Scoring failed') }
@@ -135,13 +173,33 @@ export function RatingJourney() {
     return { ok: true, jobsRead: t.jobs_read ?? 0, scored, failed: t.dead_lettered ?? 0 }
   }
 
+  /**
+   * Before any scoring: make the scoring request match Settings and queue every
+   * post that has no score (queue_scoring, which since 0036 also gives posts
+   * back a stored score already made with the current criteria). This is what
+   * makes a theme change in Settings reach Rating. Costs nothing by itself.
+   */
+  async function prepare(): Promise<{ restored: number } | null> {
+    const { data, error } = await supabase.rpc('queue_scoring', { p_mode: 'unscored' })
+    if (error) {
+      toast.error(error.message)
+      return null
+    }
+    return { restored: Number((data as { restored?: number } | null)?.restored ?? 0) }
+  }
+
   async function scoreNow() {
     if (scoring) return
     setScoring(true)
+    const prep = await prepare()
+    if (!prep) return setScoring(false)
     const r = await scoreBatch()
     setScoring(false)
     if (!r.ok) return toast.error(r.message)
-    if (r.jobsRead === 0) return toast.success('Scoring queue is empty — nothing to score.')
+    if (r.jobsRead === 0) {
+      await refresh()
+      return toast.success('Nothing of this period is waiting to be scored.')
+    }
     const summary = `${r.scored.length} scored${r.failed ? `, ${r.failed} failed` : ''}`
     if (r.scored.length > 0) toast.success(summary)
     else toast.error(summary)
@@ -150,19 +208,14 @@ export function RatingJourney() {
   }
 
   /**
-   * Score every unscored post of the working period, ten per call, until none
-   * is left. Asked for in the call of 2026-11-06 ("do I need to click again for
-   * each ten?"). It stops on its own when the period is done, when a call
-   * scores nothing of this period (the queue has moved on to other posts), on
-   * an error, on Stop, or when the editor leaves the screen.
+   * Score the given posts of the working period, ten per call, until all are
+   * done. Asked for in the call of 2026-11-06 ("do I need to click again for
+   * each ten?"). Only posts of the period are claimed (0036), so it stops when
+   * they are done, on an error, on Stop, or when the editor leaves the screen.
    */
-  async function scoreAll() {
-    if (scoring || !posts) return
-    const targets = new Set(posts.filter((p) => p.stage === 'unscored').map((p) => p.id))
-    if (targets.size === 0) return
+  async function runScoring(targets: Set<string>, verb: string) {
     stopRef.current = false
-    setScoring(true)
-    setBulk({ done: 0, total: targets.size, note: null })
+    setBulk({ done: 0, total: targets.size, note: null, verb })
     const scoredAll: string[] = []
     let done = 0
     let note: string | null = null
@@ -180,21 +233,60 @@ export function RatingJourney() {
       scoredAll.push(...r.scored)
       const here = r.scored.filter((id) => targets.has(id)).length
       done += here
-      setBulk({ done, total: targets.size, note: null })
+      setBulk({ done, total: targets.size, note: null, verb })
       if (r.jobsRead === 0) {
-        note = 'The scoring queue is empty.'
+        if (done < targets.size) note = `Nothing more of this period is waiting: ${done} of ${targets.size} done.`
         break
       }
       if (done >= targets.size) break
-      if (here === 0) {
-        note = 'The queue is now serving posts outside this period, so scoring stopped here.'
-        break
-      }
     }
     setScoring(false)
-    setBulk({ done, total: targets.size, note: note ?? `Done: ${done} of ${targets.size} scored.` })
+    setBulk({ done, total: targets.size, note: note ?? `Done: ${done} of ${targets.size} ${verb}.`, verb })
     setJustScored(scoredAll)
     await refresh()
+  }
+
+  /** Score every post of the working period that has no score yet. */
+  async function scoreAll() {
+    if (scoring || !posts) return
+    setScoring(true)
+    const prep = await prepare()
+    if (!prep) return setScoring(false)
+    // Read again: the sync may have given some posts their stored score back.
+    const fresh = await loadPeriodStatus(period).catch(() => null)
+    const ids = fresh
+      ? fresh.posts.filter((p) => p.state === 'unscored').map((p) => p.id)
+      : posts.filter((p) => p.stage === 'unscored').map((p) => p.id)
+    if (prep.restored > 0) toast.success(`${prep.restored} post(s) got back a score already made with the current criteria.`)
+    if (ids.length === 0) {
+      setScoring(false)
+      await refresh()
+      return
+    }
+    await runScoring(new Set(ids), 'scored')
+  }
+
+  /** Re-score, with the current criteria, the posts of the period scored with earlier ones. */
+  async function rescoreEarlier() {
+    if (scoring) return
+    setScoring(true)
+    let restored = 0
+    try {
+      const r = await rescorePeriod(period)
+      restored = r.restored
+    } catch (e) {
+      setScoring(false)
+      return toast.error((e as Error).message)
+    }
+    const fresh = await loadPeriodStatus(period).catch(() => null)
+    const ids = (fresh?.posts ?? []).filter((p) => p.state === 'earlier').map((p) => p.id)
+    if (restored > 0) toast.success(`${restored} post(s) got back a score already made with the current criteria.`)
+    if (ids.length === 0) {
+      setScoring(false)
+      await refresh()
+      return
+    }
+    await runScoring(new Set(ids), 're-scored')
   }
 
   async function queue(mode: 'unscored' | 'all') {
@@ -253,7 +345,7 @@ export function RatingJourney() {
             title="Scores every post of the working period that has no score yet"
           >
             {scoring && bulk && !bulk.note
-              ? `Scoring ${bulk.done} of ${bulk.total}…`
+              ? `${bulk.verb === 're-scored' ? 'Re-scoring' : 'Scoring'} ${bulk.done} of ${bulk.total}…`
               : scoring
                 ? 'Scoring…'
                 : `Score all ${unscoredInPeriod} in this period`}
@@ -261,11 +353,27 @@ export function RatingJourney() {
         </div>
       </div>
 
+      {status ? (
+        <CriteriaStrip
+          status={status}
+          period={period}
+          busy={scoring || queueing}
+          criteriaFilter={criteriaFilter}
+          onFilter={(f) => setParam('criteria', f)}
+          onRescore={() => setConfirmingRescorePeriod(true)}
+        />
+      ) : statusError ? (
+        <p className="mb-4 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">
+          Could not read the scoring criteria: {statusError}
+        </p>
+      ) : null}
+
       {bulk && (
         <div className="mb-4 rounded-md border border-slate-200 bg-white px-4 py-3 text-sm">
           <div className="flex items-center justify-between gap-4">
             <span className="text-slate-700">
-              {bulk.note ?? `Scoring this period: ${bulk.done} of ${bulk.total}. Keep this screen open.`}
+              {bulk.note ??
+                `${bulk.verb === 're-scored' ? 'Re-scoring' : 'Scoring'} this period: ${bulk.done} of ${bulk.total}. Keep this screen open.`}
             </span>
             {scoring ? (
               <button className="text-xs font-medium text-slate-500 underline" onClick={() => (stopRef.current = true)}>
@@ -356,6 +464,15 @@ export function RatingJourney() {
         </div>
       </div>
 
+      {mixedRanking && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <p>This ranking mixes scores made with different criteria, which are not comparable.</p>
+          <button className="text-xs font-medium underline" onClick={() => setParam('criteria', 'current')}>
+            Rank the current criteria only
+          </button>
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         {rows.map((r) =>
           r.kind === 'day' ? (
@@ -366,7 +483,13 @@ export function RatingJourney() {
               {fmtDayHeading(r.iso)}
             </div>
           ) : (
-            <PostRow key={r.post.id} post={r.post} justScored={scoredSet.has(r.post.id)} onOpen={() => openPost(r.post.id)} />
+            <PostRow
+              key={r.post.id}
+              post={r.post}
+              criteria={criteriaOf.get(r.post.id) ?? null}
+              justScored={scoredSet.has(r.post.id)}
+              onOpen={() => openPost(r.post.id)}
+            />
           ),
         )}
 
@@ -374,11 +497,13 @@ export function RatingJourney() {
           <div className="px-4 py-10 text-center text-sm text-slate-500">
             {posts.length === 0
               ? 'No post was published in the working period. Change the period above, or collect again in Sources.'
-              : tab === 'forward'
-                ? `No post in this period has reached ${ctx.threshold} yet.`
-                : tab === 'unscored'
-                  ? 'Every post in this period has a score.'
-                  : 'Nothing here.'}
+              : criteriaFilter !== 'all'
+                ? `No post here was scored with ${criteriaFilter === 'current' ? 'the current' : 'earlier'} criteria.`
+                : tab === 'forward'
+                  ? `No post in this period has reached ${ctx.threshold} yet.`
+                  : tab === 'unscored'
+                    ? 'Every post in this period has a score.'
+                    : 'Nothing here.'}
           </div>
         )}
       </div>
@@ -400,8 +525,9 @@ export function RatingJourney() {
               Re-score all…
             </Button>
             <p className="text-xs text-slate-500">
-              Only after changing the themes or the domain in Settings. Every post ever collected is scored again, and
-              each one is a paid AI call.
+              Every post ever collected, in every period, is scored again, and each one is a paid AI call. To bring one
+              period up to date after changing Settings, use <strong>Re-score … with the current criteria</strong> above
+              instead.
             </p>
           </div>
         </div>
@@ -415,6 +541,12 @@ export function RatingJourney() {
               The posts published in the working period that have no score yet are scored ten at a time, newest first,
               until none is left. Each post is one paid AI call.
             </p>
+            {status && (
+              <div className="rounded-md bg-slate-50 px-3 py-2">
+                <p className="mb-1 text-xs text-slate-500">They are scored with the current criteria:</p>
+                <CriteriaChips themes={status.criteria.themes} />
+              </div>
+            )}
             <p>
               It takes about {Math.max(1, Math.round((Math.ceil(unscoredInPeriod / 10) * 22) / 60))} minute
               {Math.round((Math.ceil(unscoredInPeriod / 10) * 22) / 60) > 1 ? 's' : ''}. Keep this screen open; you can stop
@@ -434,6 +566,45 @@ export function RatingJourney() {
               }}
             >
               Score {unscoredInPeriod} posts
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {confirmingRescorePeriod && status && (
+        <Modal onClose={() => setConfirmingRescorePeriod(false)}>
+          <h2 className="text-lg font-semibold text-slate-900">
+            Re-score {earlierInPeriod} post{earlierInPeriod === 1 ? '' : 's'} with the current criteria?
+          </h2>
+          <div className="mt-3 space-y-3 text-sm text-slate-600">
+            <p>
+              These posts of the working period were scored with earlier criteria. They are scored again with the
+              current ones, ten at a time. Each post is one paid AI call; it takes about{' '}
+              {Math.max(1, Math.round((Math.ceil(earlierInPeriod / 10) * 22) / 60))} minute
+              {Math.round((Math.ceil(earlierInPeriod / 10) * 22) / 60) > 1 ? 's' : ''}.
+            </p>
+            <div className="rounded-md bg-slate-50 px-3 py-2">
+              <p className="mb-1 text-xs text-slate-500">Current criteria:</p>
+              <CriteriaChips themes={status.criteria.themes} />
+            </div>
+            <p className="text-xs text-slate-500">
+              Nothing is lost: each post keeps its earlier score in its history. If you go back to those criteria later,
+              the earlier scores come back at once, without new AI calls.
+            </p>
+          </div>
+          <div className="mt-6 flex justify-end gap-3">
+            <Button variant="ghost" className="px-4 py-2" onClick={() => setConfirmingRescorePeriod(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => {
+                setConfirmingRescorePeriod(false)
+                rescoreEarlier()
+              }}
+            >
+              Re-score {earlierInPeriod} posts
             </Button>
           </div>
         </Modal>
@@ -508,16 +679,19 @@ function PublishedDate({ iso }: { iso: string }) {
 
 function PostRow({
   post,
+  criteria,
   justScored,
   onOpen,
 }: {
   post: JourneyPost
+  criteria: PostCriteria | null
   justScored: boolean
   onOpen: () => void
 }) {
+  const earlier = criteria?.state === 'earlier'
   return (
     <div
-      className={`grid grid-cols-[3.5rem_minmax(0,1fr)_4.5rem_22rem] items-start gap-4 border-b border-slate-100 px-4 py-3 last:border-b-0 ${
+      className={`grid grid-cols-[3.5rem_minmax(0,1fr)_5.5rem_22rem] items-start gap-4 border-b border-slate-100 px-4 py-3 last:border-b-0 ${
         justScored ? 'bg-emerald-50/50' : ''
       }`}
     >
@@ -558,15 +732,22 @@ function PostRow({
           <span className="text-sm text-slate-300">—</span>
         ) : (
           <>
-            <span className="text-lg font-semibold tabular-nums text-slate-900" title="Overall score: the highest theme">
+            <span
+              className={`text-lg font-semibold tabular-nums ${earlier ? 'text-slate-400' : 'text-slate-900'}`}
+              title={earlier ? 'Scored with earlier criteria: not comparable with the current ones' : 'Overall score: the highest theme'}
+            >
               {Math.round(post.score)}
             </span>
-            {post.themeScores && <SingleThemeNotice scores={post.themeScores} />}
+            {earlier && criteria ? (
+              <EarlierCriteriaBadge differs={criteria.differs} scoredAt={criteria.scored_at} />
+            ) : (
+              post.themeScores && <SingleThemeNotice scores={post.themeScores} />
+            )}
           </>
         )}
       </div>
 
-      <div className="pt-1">
+      <div className={`pt-1 ${earlier ? 'opacity-60' : ''}`}>
         {post.themeScores ? (
           <ThemeScores scores={post.themeScores} />
         ) : (

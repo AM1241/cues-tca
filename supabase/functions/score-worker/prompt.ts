@@ -15,6 +15,19 @@ export interface ThemeSnapshotEntry {
   theme_id: string;
   label: string;
   position: number;
+  /** What counts for this theme, in the editor's words (0036). Absent when none. */
+  description?: string;
+}
+
+/**
+ * One theme as the scorer reads it. Without a description the line is exactly
+ * what it always was, so requests made before 0036 render byte for byte the
+ * same. With one, it follows on its own indented line.
+ */
+export function renderTheme(t: ThemeSnapshotEntry): string {
+  const line = `- ${t.theme_id} (${t.label})`;
+  const description = t.description?.replace(/\s+/g, " ").trim();
+  return description ? `${line}\n  What counts for this theme: ${description}` : line;
 }
 
 export interface ScoringPost {
@@ -26,9 +39,9 @@ export interface ScoringPost {
 /**
  * Render the request's stored template. Placeholders: {{DOMAIN}} (the editorial
  * scope), {{THEMES}} (the theme list), {{SOURCE}}, {{POST_ID}}, {{POST_TEXT}}.
- * Substitution is literal — no placeholder in the template body can be forged
- * from post text, since post text is only ever the replacement value, never the
- * pattern.
+ * Substitution is literal and done in ONE pass over the template, so a
+ * replacement value is never scanned again: a post, or a theme description an
+ * editor typed, that happens to contain "{{POST_TEXT}}" stays as written.
  *
  * `domain` comes from the request's own config_snapshot, like the themes: it is
  * the scope the post was scored under, pinned at request time. Templates from
@@ -40,13 +53,14 @@ export function buildScoringPrompt(
   themes: ThemeSnapshotEntry[],
   domain: string,
 ): string {
-  const themesBlock = themes.map((t) => `- ${t.theme_id} (${t.label})`).join("\n");
-  return template
-    .replaceAll("{{DOMAIN}}", domain)
-    .replaceAll("{{THEMES}}", themesBlock)
-    .replaceAll("{{SOURCE}}", post.sourceName)
-    .replaceAll("{{POST_ID}}", post.postId)
-    .replaceAll("{{POST_TEXT}}", post.text);
+  const values: Record<string, string> = {
+    DOMAIN: domain,
+    THEMES: themes.map(renderTheme).join("\n"),
+    SOURCE: post.sourceName,
+    POST_ID: post.postId,
+    POST_TEXT: post.text,
+  };
+  return template.replace(/\{\{(DOMAIN|THEMES|SOURCE|POST_ID|POST_TEXT)\}\}/g, (_m, key: string) => values[key]);
 }
 
 /** Strict JSON schema for the Responses API — every theme_id is a required key. */
