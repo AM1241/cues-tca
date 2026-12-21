@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useToast } from '../components/toast-context'
 import { Spinner, ErrorNotice, Button, Badge, Card, Toggle, Field, TextInput, Modal, type BadgeTone } from '../components/ui'
@@ -127,6 +128,8 @@ export function Objective() {
   const [preview, setPreview] = useState<Extract<CriteriaPreview, { changes: true }> | null>(null)
   const [newName, setNewName] = useState('')
   const [restoring, setRestoring] = useState<CriteriaHistoryEntry | null>(null)
+  // After new criteria are saved or restored: what to do next, step by step (0038).
+  const [nextSteps, setNextSteps] = useState<{ restored: number; restoredCriteria: boolean } | null>(null)
   // Step 1 (scoring criteria): until released, only in preview (lib/changes.ts).
   // Off, this screen saves and shows exactly what it did before 0036.
   const criteriaOn = useChange('scoring-criteria')
@@ -287,6 +290,7 @@ export function Objective() {
     setSaving(false)
     await load()
     if (nameForNewCriteria !== null) {
+      setNextSteps({ restored, restoredCriteria: false })
       toast.success(
         `Settings saved. New posts are scored with the new criteria${
           restored > 0 ? `; ${restored} post${restored === 1 ? '' : 's'} got back a score already made with them` : ''
@@ -303,6 +307,7 @@ export function Objective() {
     try {
       const r = await restoreCriteria(entry.editorial_key)
       await load()
+      setNextSteps({ restored: r.restored, restoredCriteria: true })
       toast.success(
         `Using these criteria again. ${r.restored} post${r.restored === 1 ? '' : 's'} got ${r.restored === 1 ? 'its' : 'their'} score for them back, with no new AI calls.`,
       )
@@ -351,6 +356,45 @@ export function Objective() {
           Nothing here takes effect on its own: Rating still needs Score now, Topics still
           needs Run clustering, on the settings that were active at the time.
         </p>
+      )}
+
+      {nextSteps && (
+        <ChangeMark change="scoring-criteria" item="settings-next" className="mb-6">
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 px-4 py-3 text-sm text-slate-700">
+            <div className="flex items-start justify-between gap-3">
+              <p className="font-semibold text-slate-900">
+                {nextSteps.restoredCriteria ? 'These criteria are in use again.' : 'New scoring criteria saved.'}
+              </p>
+              <button className="text-xs text-slate-500 underline" onClick={() => setNextSteps(null)}>
+                dismiss
+              </button>
+            </div>
+            <p className="mt-1">
+              {nextSteps.restored > 0 &&
+                `${nextSteps.restored} post${nextSteps.restored === 1 ? '' : 's'} got back a score already made with them. `}
+              Only posts scored with these criteria go on to Topics and into a carousel. Posts scored with other criteria keep
+              their score, but wait until they are re-scored. To make a carousel:
+            </p>
+            <ol className="mt-2 list-decimal space-y-1 pl-5">
+              <li>
+                <strong>Rating</strong>: re-score the posts of your working period (tab <em>Needs re-scoring</em>, button{' '}
+                <em>Re-score … with the current criteria</em>).
+              </li>
+              <li>
+                <strong>Topics</strong>: anonymise them and run clustering.
+              </li>
+              <li>
+                <strong>Topics</strong>: create the carousel.
+              </li>
+            </ol>
+            <Link
+              to="/posts?tab=rescore"
+              className="mt-3 inline-block rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+            >
+              Go to Rating →
+            </Link>
+          </div>
+        </ChangeMark>
       )}
 
       {/* ============================================================ */}
@@ -802,8 +846,8 @@ export function Objective() {
                 </li>
               )}
               <li>
-                New posts are scored with the new criteria. To bring a period up to date, use <em>Re-score</em> on
-                Rating; nothing is re-scored by itself.
+                New posts are scored with the new criteria. Only posts scored with them go on to Topics and into a
+                carousel: before the next carousel, re-score the working period on Rating. Nothing is re-scored by itself.
               </li>
             </ul>
             <Field label="Name these criteria (optional)">

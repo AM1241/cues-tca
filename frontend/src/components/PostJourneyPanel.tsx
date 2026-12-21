@@ -168,7 +168,10 @@ export function PostJourneyPanel({
   const apc = detail?.anonymized_posts_current ?? null
   const anonymised = apc?.current_result_id ? apc : null
   const redo = apc !== null && anonymised === null
-  const placed = detail ? placePost({ id: detail.id, score, anonymised: anonymised !== null, redo }, ctx) : null
+  // Scored with earlier criteria (0038): it waits for a re-score. Known once
+  // the history has loaded, and only with the criteria view on.
+  const earlier = score !== null && inUse && inUse.differs.length > 0 ? { scoredAt: inUse.scored_at } : null
+  const placed = detail ? placePost({ id: detail.id, score, anonymised: anonymised !== null, redo, earlier }, ctx) : null
   const runIds = ctx.runsByPost.get(rawPostId) ?? []
   const newestRun = runIds[0] ? ctx.runs.find((r) => r.id === runIds[0]) : undefined
   // Read straight from the grouping, not from placePost: a post whose
@@ -269,22 +272,32 @@ export function PostJourneyPanel({
                   )}
                 </Step>
 
-                <Step
-                  title={
-                    score === null
-                      ? 'Selected — not yet'
+                {earlier ? (
+                  <Step title="Selection — waiting for a re-score" state="waiting">
+                    <ChangeMark change="scoring-criteria" item="panel-earlier" className="mt-4 p-1">
+                      Its score was made with earlier criteria, so it does not go on to Topics or a carousel. Re-score it
+                      with the current criteria in Rating (tab <em>Needs re-scoring</em>); if the new score is{' '}
+                      {ctx.threshold} or more, it goes on.
+                    </ChangeMark>
+                  </Step>
+                ) : (
+                  <Step
+                    title={
+                      score === null
+                        ? 'Selected — not yet'
+                        : score >= ctx.threshold
+                          ? 'Selected'
+                          : 'Not selected — stops here'
+                    }
+                    state={score === null ? 'waiting' : score >= ctx.threshold ? 'done' : 'stopped'}
+                  >
+                    {score === null
+                      ? `Posts scoring ${ctx.threshold} or more go on to Topics.`
                       : score >= ctx.threshold
-                        ? 'Selected'
-                        : 'Not selected — stops here'
-                  }
-                  state={score === null ? 'waiting' : score >= ctx.threshold ? 'done' : 'stopped'}
-                >
-                  {score === null
-                    ? `Posts scoring ${ctx.threshold} or more go on to Topics.`
-                    : score >= ctx.threshold
-                      ? `${Math.round(score)} is at or above the threshold of ${ctx.threshold} (Settings).`
-                      : `${Math.round(score)} is below the threshold of ${ctx.threshold} (Settings), so it does not go on to Topics.`}
-                </Step>
+                        ? `${Math.round(score)} is at or above the threshold of ${ctx.threshold} (Settings).`
+                        : `${Math.round(score)} is below the threshold of ${ctx.threshold} (Settings), so it does not go on to Topics.`}
+                  </Step>
+                )}
 
                 <Step
                   title={

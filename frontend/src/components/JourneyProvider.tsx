@@ -10,8 +10,11 @@ import {
   type JourneyContext,
   type JourneyPost,
   type PeriodChoice,
+  type PostCriteriaInfo,
 } from '../lib/journey'
 import { JourneyStateContext, type JourneyState } from '../lib/journey-context'
+import { useChange } from '../lib/preview-context'
+import { loadPeriodStatus, type PeriodStatus } from '../lib/scoringCriteria'
 import { PostJourneyPanel } from './PostJourneyPanel'
 
 const PERIOD_KEY = 'cues.journey.period'
@@ -50,6 +53,10 @@ export function JourneyProvider({ children }: { children: ReactNode }) {
   const period = useMemo(() => resolvePeriod(choice), [choice])
   const [ctx, setCtx] = useState<JourneyContext | null>(null)
   const [posts, setPosts] = useState<JourneyPost[] | null>(null)
+  // Scoring criteria of the period's posts (0036). Only with the criteria view
+  // on: then a post scored with earlier criteria waits for a re-score (0038).
+  const criteriaOn = useChange('scoring-criteria')
+  const [criteria, setCriteria] = useState<PeriodStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
@@ -61,18 +68,25 @@ export function JourneyProvider({ children }: { children: ReactNode }) {
     const mine = ++seq.current
     setLoading(true)
     try {
-      const c = await loadContext()
-      const p = await loadPeriodPosts(period, c)
+      const [c, status] = await Promise.all([
+        loadContext(),
+        criteriaOn ? loadPeriodStatus(period) : Promise.resolve(null),
+      ])
+      const byPost = status
+        ? new Map<string, PostCriteriaInfo>(status.posts.map((x) => [x.id, { state: x.state, scored_at: x.scored_at }]))
+        : null
+      const p = await loadPeriodPosts(period, c, byPost)
       if (mine !== seq.current) return
       setCtx(c)
       setPosts(p)
+      setCriteria(status)
       setError(null)
     } catch (e) {
       if (mine === seq.current) setError(e instanceof Error ? e.message : String(e))
     } finally {
       if (mine === seq.current) setLoading(false)
     }
-  }, [period])
+  }, [period, criteriaOn])
 
   // Re-read on every screen change too: an action on one screen (Collect,
   // Score now) moves posts that the strip on the next screen counts.
@@ -94,6 +108,7 @@ export function JourneyProvider({ children }: { children: ReactNode }) {
     setChoice,
     ctx,
     posts,
+    criteria,
     summary,
     next,
     loading,

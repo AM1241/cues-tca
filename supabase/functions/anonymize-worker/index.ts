@@ -11,7 +11,9 @@
  *   { "batch_size": 1..25?,      // default 10
  *     "backfill": true?,          // enqueue eligible posts first (the UI does)
  *     "period_start": iso?,       // with period_end: only posts published in
- *     "period_end": iso? }        // [period_start, period_end) — 0035
+ *     "period_end": iso?,         // [period_start, period_end) — 0035
+ *     "current_criteria": true? } // only posts scored with the current
+ *                                 // scoring criteria — 0038
  *
  * Dual auth, same as score-worker — anonymisation is driven by
  * backfill_anonymize_jobs() populating the queue and then draining this
@@ -244,7 +246,10 @@ export async function handleAnonymizeWorker(req: Request, deps: AnonymizeWorkerD
 
     // Backfill still enqueues every eligible post (free); only the claim is
     // limited to the period, so posts of other dates wait for their own.
-    const messages = await readJobs(db, batchSize, undefined, period);
+    // `current_criteria: true` (0038): skip posts whose score is from earlier
+    // scoring criteria; they stay queued until they are re-scored.
+    const currentCriteria = (body as Record<string, unknown>).current_criteria === true;
+    const messages = await readJobs(db, batchSize, undefined, period, currentCriteria);
 
     const results: JobOutcome[] = [];
     if (messages.length > 0) {

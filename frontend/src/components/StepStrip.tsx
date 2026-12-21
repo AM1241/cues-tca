@@ -1,6 +1,8 @@
 import { Link, useLocation } from 'react-router-dom'
 import { fmtDayTime, fmtPeriod, type PeriodChoice } from '../lib/journey'
 import { useJourney } from '../lib/journey-context'
+import { useChange } from '../lib/preview-context'
+import { ChangeMark } from './ChangeMark'
 
 // 3 days: "we need recent posts, e.g. only the last three days" (call of 2026-11-06).
 const PRESETS = [3, 7, 15, 30, 90]
@@ -65,11 +67,20 @@ function PeriodPicker() {
 export function StepStrip() {
   const { summary, next, ctx, loading, error } = useJourney()
   const { pathname } = useLocation()
+  // With the criteria view on, "Scored" counts only scores made with the
+  // current criteria: the others wait for a re-score (0038).
+  const criteriaOn = useChange('scoring-criteria')
 
   const steps = summary
     ? [
         { label: 'Collected', count: summary.collected, to: '/posts?tab=all', screen: '/posts', hint: 'published in the period' },
-        { label: 'Scored', count: summary.scored, to: '/posts?tab=all', screen: '/posts', hint: 'have a score' },
+        {
+          label: 'Scored',
+          count: summary.scored,
+          to: '/posts?tab=all',
+          screen: '/posts',
+          hint: criteriaOn ? 'with the current criteria' : 'have a score',
+        },
         {
           label: 'Selected',
           count: summary.selected,
@@ -136,23 +147,33 @@ export function StepStrip() {
         </ol>
       )}
 
-      {next && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-indigo-50/60 px-4 py-2.5 text-sm">
-          <p className="text-slate-800">
-            <span className="mr-1.5 font-semibold text-indigo-700">Next:</span>
-            {next.text}
-          </p>
-          {pathname.startsWith(next.to) ? (
-            <span className="text-xs font-medium text-indigo-700">↓ on this screen</span>
-          ) : (
-            <Link
-              to={next.to}
-              className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500"
-            >
-              {next.action} →
-            </Link>
-          )}
-        </div>
+      {next && (next.criteria ? (
+        <ChangeMark change="scoring-criteria" item="next-step" className="m-1.5">
+          <NextBar text={next.text} to={next.to} action={next.action} pathname={pathname} />
+        </ChangeMark>
+      ) : (
+        <NextBar text={next.text} to={next.to} action={next.action} pathname={pathname} />
+      ))}
+    </div>
+  )
+}
+
+/** "Next:" and the one thing to do, with a way there unless it is on this screen. */
+function NextBar({ text, to, action, pathname }: { text: string; to: string; action: string; pathname: string }) {
+  // Compare the path only: a step may point at a tab of this screen (?tab=…).
+  const here = pathname.startsWith(to.split('?')[0])
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-indigo-50/60 px-4 py-2.5 text-sm">
+      <p className="text-slate-800">
+        <span className="mr-1.5 font-semibold text-indigo-700">Next:</span>
+        {text}
+      </p>
+      {here ? (
+        <span className="text-xs font-medium text-indigo-700">↓ on this screen</span>
+      ) : (
+        <Link to={to} className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500">
+          {action} →
+        </Link>
       )}
     </div>
   )

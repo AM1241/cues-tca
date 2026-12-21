@@ -57,7 +57,12 @@ function request(body: unknown, apikey?: string): Request {
  *  current_result_id must be non-null). Mirrors anonymize-worker's own test
  *  fixture, since service_role has no direct INSERT on scoring_results
  *  either — everything must go through the real RPCs, not a table insert. */
-async function makeScoredPost(text: string, overallRelevance = 80, publishedAt?: string): Promise<string> {
+async function makeScoredPost(
+  text: string,
+  overallRelevance = 80,
+  publishedAt?: string,
+  criteria: Criteria = "fixture",
+): Promise<string> {
   const { data: rp, error: rpErr } = await db
     .from("raw_posts")
     .insert({
@@ -71,12 +76,53 @@ async function makeScoredPost(text: string, overallRelevance = 80, publishedAt?:
   if (rpErr) throw rpErr;
   const rawPostId = rp.id as string;
   rawPostIds.push(rawPostId);
+  await scorePost(rawPostId, overallRelevance, criteria);
+  return rawPostId;
+}
 
-  const { data: reqId, error: reqErr } = await db.rpc("create_scoring_request", {
-    p_purpose: "evaluation", p_prompt_version: "scoring_v1", p_prompt_hash: "test-hash",
-    p_config_snapshot: { themes: [{ theme_id: "sustainability", label: "sustainability", position: 1 }], min_relevance_score: 50 },
-    p_model: "gpt-test", p_model_snapshot: "gpt-test-2026-01-01", p_aggregation_strategy: "max_theme_v1",
-  });
+/** Which criteria a test score is made with (0038):
+ *  - "fixture": the suite's own one-theme snapshot and gpt-test model, which
+ *    never match the criteria in Settings, so under criteria:"current" such a
+ *    post counts as scored with earlier criteria;
+ *  - "current": exactly what scoring_current_fingerprint() expects (the live
+ *    config snapshot, prompt version and model snapshot). */
+type Criteria = "fixture" | "current";
+
+interface Fingerprint { editorial_key: string; prompt_version: string; model_snapshot: string }
+
+async function currentFingerprint(): Promise<Fingerprint> {
+  const { data, error } = await db.rpc("scoring_current_fingerprint");
+  if (error) throw error;
+  return data as Fingerprint;
+}
+
+/** Give a post a new score in use, through the same RPC chain as before. */
+async function scorePost(rawPostId: string, overallRelevance: number, criteria: Criteria): Promise<void> {
+  let request: Record<string, unknown>;
+  let themeScores: Record<string, number>;
+  if (criteria === "fixture") {
+    request = {
+      p_purpose: "evaluation", p_prompt_version: "scoring_v1", p_prompt_hash: "test-hash",
+      p_config_snapshot: { themes: [{ theme_id: "sustainability", label: "sustainability", position: 1 }], min_relevance_score: 50 },
+      p_model: "gpt-test", p_model_snapshot: "gpt-test-2026-01-01", p_aggregation_strategy: "max_theme_v1",
+    };
+    themeScores = { sustainability: overallRelevance };
+  } else {
+    const { data: snap, error: snapErr } = await db.rpc("scoring_config_snapshot");
+    if (snapErr) throw snapErr;
+    const fp = await currentFingerprint();
+    const themes = (snap.themes as { theme_id: string }[]);
+    if (!themes.length) throw new Error("the live configuration has no active themes to score with");
+    request = {
+      p_purpose: "evaluation", p_prompt_version: fp.prompt_version, p_prompt_hash: "test-hash",
+      p_config_snapshot: snap, p_model: snap.scoring_model ?? "gpt-test", p_model_snapshot: fp.model_snapshot,
+      p_aggregation_strategy: snap.aggregation_strategy ?? "max_theme_v1",
+    };
+    // Overall = max over themes, so the first theme carries the score.
+    themeScores = Object.fromEntries(themes.map((t, i) => [t.theme_id, i === 0 ? overallRelevance : 0]));
+  }
+
+  const { data: reqId, error: reqErr } = await db.rpc("create_scoring_request", request);
   if (reqErr) throw reqErr;
   await db.rpc("activate_scoring_request", { p_request_id: reqId });
 
@@ -90,7 +136,7 @@ async function makeScoredPost(text: string, overallRelevance = 80, publishedAt?:
     .find((m) => m.message.job_id === jobId)!;
   const { error: completeErr } = await db.rpc("complete_scoring_job", {
     p_job_id: jobId, p_msg_id: mine.msg_id, p_raw_post_id: rawPostId, p_scoring_request_id: reqId,
-    p_theme_scores: { sustainability: overallRelevance }, p_reason: "test fixture",
+    p_theme_scores: themeScores, p_reason: "test fixture",
     p_processing_token: mine.processing_token,
   });
   if (completeErr) throw completeErr;
@@ -100,8 +146,6 @@ async function makeScoredPost(text: string, overallRelevance = 80, publishedAt?:
   if (scoreRowErr) throw scoreRowErr;
   await db.rpc("set_current_scoring_result", { p_raw_post_id: rawPostId, p_result_id: scoreRow!.id });
   await db.rpc("close_scoring_request", { p_request_id: reqId });
-
-  return rawPostId;
 }
 
 /** Score + anonymise a post via the real RPC chains end to end (backfill ->
@@ -113,8 +157,9 @@ async function makeAnonymisedPost(
   text: string,
   overallRelevance = 80,
   publishedAt?: string,
+  criteria: Criteria = "fixture",
 ): Promise<{ rawPostId: string; resultId: string }> {
-  const rawPostId = await makeScoredPost(text, overallRelevance, publishedAt);
+  const rawPostId = await makeScoredPost(text, overallRelevance, publishedAt, criteria);
   await db.rpc("backfill_anonymize_jobs", { p_min_relevance: null });
   const { data: claimed, error: claimErr } = await db.rpc("read_anonymize_jobs", { p_vt: 120, p_qty: 50 });
   if (claimErr) throw claimErr;
@@ -833,6 +878,73 @@ Deno.test({
         const { count } = await db.from("cluster_assignments").select("*", { count: "exact", head: true }).eq("clustering_run_id", runId);
         assertEquals(count, 0, "no assignment was written for the rejected attempt");
       });
+
+      // =====================================================================
+      // CRITERIA GATE (0038) — only posts scored with the current criteria
+      // =====================================================================
+      await runStep("an unknown criteria value -> 400", async () => {
+        const res = await handleCluster(
+          request({ period_start: PERIOD_START, period_end: PERIOD_END, criteria: "all" }, INTERNAL_SECRET), { db },
+        );
+        assertEquals(res.status, 400);
+      });
+
+      await runStep(
+        'criteria "current" takes only posts scored with the current criteria, at the score in use now',
+        async () => {
+          // Own window, 40 minutes back: the lone-post step uses 10, the model-change step 20.
+          const anchor = Date.now() - 40 * 60_000;
+          const publishedAt = new Date(anchor).toISOString();
+          const windowStart = new Date(anchor - 2000).toISOString();
+          const windowEnd = new Date(anchor + 2000).toISOString();
+
+          const earlier = await makeAnonymisedPost(`${runTag} earlier-criteria post.`, 80, publishedAt);
+          const current = await makeAnonymisedPost(`${runTag} current-criteria post.`, 70, publishedAt, "current");
+          // Anonymised at 85, then re-scored to 20 with the same criteria: the
+          // copy taken at anonymisation still says 85.
+          const dropped = await makeAnonymisedPost(`${runTag} re-scored-down post.`, 85, publishedAt, "current");
+          await scorePost(dropped.rawPostId, 20, "current");
+          const { data: copy } = await db
+            .from("anonymized_posts_current").select("overall_relevance").eq("raw_post_id", dropped.rawPostId).single();
+          assertEquals(Number(copy!.overall_relevance), 85, "precondition: the anonymisation-time copy is stale");
+
+          const { callOpenAiImpl } = scriptedLabel();
+
+          // Without the flag: exactly the old input — every anonymised post whose copy passes.
+          const { callEmbeddingImpl: embedOld } = scriptedEmbedding({}, { vector: tileVector([3, 1, 4]) });
+          const resOld = await handleCluster(
+            request({ period_start: windowStart, period_end: windowEnd }, INTERNAL_SECRET),
+            { db, callEmbeddingImpl: embedOld, callOpenAiImpl },
+          );
+          assertEquals(resOld.status, 200);
+          const bodyOld = await resOld.json();
+          assertEquals(bodyOld.totals.eligible, 3, "old behaviour unchanged when the flag is absent");
+          assertEquals(bodyOld.totals.left_out_earlier, undefined);
+          const { data: runOld } = await db.from("clustering_runs").select("scoring_criteria").eq("id", bodyOld.run_id).single();
+          assertEquals(runOld!.scoring_criteria, null, "a grouping of posts with mixed criteria records none");
+
+          // With the flag: only the post whose score in use is current and passes.
+          const { callEmbeddingImpl: embedNew } = scriptedEmbedding({}, { vector: tileVector([3, 1, 4]) });
+          const resNew = await handleCluster(
+            request({ period_start: windowStart, period_end: windowEnd, criteria: "current" }, INTERNAL_SECRET),
+            { db, callEmbeddingImpl: embedNew, callOpenAiImpl },
+          );
+          assertEquals(resNew.status, 200);
+          const bodyNew = await resNew.json();
+          assertEquals(bodyNew.ok, true);
+          assertEquals(bodyNew.totals.eligible, 1);
+          assertEquals(bodyNew.totals.left_out_earlier, 1, "the post scored with earlier criteria is reported as left out");
+
+          const { data: inputs } = await db
+            .from("clustering_run_posts").select("raw_post_id").eq("clustering_run_id", bodyNew.run_id);
+          assertEquals((inputs ?? []).map((r) => r.raw_post_id), [current.rawPostId]);
+          assert(!(inputs ?? []).some((r) => r.raw_post_id === earlier.rawPostId), "earlier criteria: left out");
+          assert(!(inputs ?? []).some((r) => r.raw_post_id === dropped.rawPostId), "score in use 20: below the threshold");
+
+          const { data: runNew } = await db.from("clustering_runs").select("scoring_criteria").eq("id", bodyNew.run_id).single();
+          assertEquals(runNew!.scoring_criteria, await currentFingerprint(), "the grouping records the current criteria");
+        },
+      );
     } finally {
       await t.step("zzz teardown", teardown);
     }

@@ -12,6 +12,7 @@ import {
 import { GenerationHistory } from '../components/GenerationHistory'
 import { PER_CLUSTER_GENERATION } from '../lib/features'
 import { functionErrorMessage } from '../lib/functionError'
+import { useChange } from '../lib/preview-context'
 
 /**
  * Mirrors MAX_PUBLICATION_THEMES in supabase/functions/generate/prompt.ts.
@@ -103,6 +104,10 @@ function daysAgo(n: number) {
 }
 
 export function Clusters() {
+  // Step 1, scoring criteria (0038): with the view on, the server anonymises
+  // and groups only posts scored with the current criteria, as on the new
+  // Topics screen. Off, exactly as before.
+  const criteriaOn = useChange('scoring-criteria')
   const toast = useToast()
   const [searchParams] = useSearchParams()
 
@@ -318,7 +323,7 @@ export function Clusters() {
     const { data: sessionData } = await supabase.auth.getSession()
     const token = sessionData.session?.access_token
     const { data, error } = await supabase.functions.invoke('anonymize-worker', {
-      body: { backfill: true, batch_size: anonBatch },
+      body: { backfill: true, batch_size: anonBatch, ...(criteriaOn ? { current_criteria: true } : {}) },
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
     setAnonymising(false)
@@ -370,6 +375,7 @@ export function Clusters() {
       body: {
         period_start: new Date(periodStart).toISOString(),
         period_end: new Date(periodEnd + 'T23:59:59Z').toISOString(),
+        ...(criteriaOn ? { criteria: 'current' } : {}),
       },
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
@@ -390,9 +396,12 @@ export function Clusters() {
       return
     }
     const totals = data?.totals
+    const left = Number(totals?.left_out_earlier ?? 0)
     toast.success(
       totals
-        ? `Clustering complete: ${totals.clusters} cluster(s) from ${totals.eligible} post(s)`
+        ? `Clustering complete: ${totals.clusters} cluster(s) from ${totals.eligible} post(s)${
+            left > 0 ? `. ${left} post(s) scored with earlier criteria were left out: re-score them on Rating.` : ''
+          }`
         : 'Clustering complete',
     )
     await loadRuns()

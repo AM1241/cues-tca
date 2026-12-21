@@ -127,6 +127,7 @@ export function shortName(email: string | null | undefined): string {
  */
 export type Stage =
   | 'unscored' //    collected, no score yet
+  | 'earlier' //     scored, but with earlier scoring criteria — waits for a re-score (0038)
   | 'below' //       scored under the threshold — stops here
   | 'selected' //    at or above the threshold, not anonymised yet
   | 'anonymised' //  ready for topics, never part of a grouping
@@ -134,10 +135,11 @@ export type Stage =
   | 'topic' //       in a topic, no carousel made from it yet
   | 'carousel' //    used in at least one carousel
 
-export const STAGE_ORDER: Stage[] = ['unscored', 'below', 'selected', 'anonymised', 'unclustered', 'topic', 'carousel']
+export const STAGE_ORDER: Stage[] = ['unscored', 'earlier', 'below', 'selected', 'anonymised', 'unclustered', 'topic', 'carousel']
 
 export const STAGE_LABEL: Record<Stage, string> = {
   unscored: 'Not scored yet',
+  earlier: 'Needs re-scoring',
   below: 'Below threshold',
   selected: 'Waiting for anonymisation',
   anonymised: 'Ready for topics',
@@ -146,9 +148,9 @@ export const STAGE_LABEL: Record<Stage, string> = {
   carousel: 'In a carousel',
 }
 
-/** Did the post pass Rating? Only the first two stages stop there. */
+/** Did the post pass Rating? Only the first stages stop there. */
 export function goesForward(s: Stage): boolean {
-  return s !== 'unscored' && s !== 'below'
+  return s !== 'unscored' && s !== 'earlier' && s !== 'below'
 }
 
 // -----------------------------------------------------------------------------
@@ -163,6 +165,24 @@ export type RunInfo = {
   error_message: string | null
   created_at: string
   created_by: string | null
+  /** The scoring criteria all its posts carried (0038); null when mixed or unknown, absent before 0038. */
+  scoring_criteria?: RunCriteria | null
+}
+
+export type RunCriteria = { editorial_key: string; prompt_version: string | null; model_snapshot: string | null }
+
+/**
+ * Was this grouping made with the criteria in force now? Only such a grouping
+ * may become a carousel when the criteria view is on.
+ */
+export function runIsCurrent(
+  run: Pick<RunInfo, 'scoring_criteria'>,
+  current: { editorial_key: string; prompt_version: string; model: string | null },
+): boolean {
+  const c = run.scoring_criteria
+  return Boolean(
+    c && c.editorial_key === current.editorial_key && c.prompt_version === current.prompt_version && c.model_snapshot === current.model,
+  )
 }
 
 export type ClusterInfo = { id: string; label: string; label_failed: boolean; clustering_run_id: string }
@@ -248,7 +268,7 @@ export async function loadContext(): Promise<JourneyContext> {
       ),
       supabase
         .from('clustering_runs')
-        .select('id, period_start, period_end, status, error_message, created_at, created_by')
+        .select('*')
         .order('created_at', { ascending: false }),
       fetchAll<{ clustering_run_id: string; raw_post_id: string }>((a, b) =>
         supabase.from('clustering_run_posts').select('clustering_run_id, raw_post_id').range(a, b),
@@ -442,8 +462,12 @@ export function topTheme(scores: Record<string, number> | null): { theme: string
 
 /** Stage and explanation for one post, from its own facts plus the shared context. */
 export function placePost(
-  /** redo: anonymised once, then marked for a fresh pass by "Redo all". */
-  p: { id: string; score: number | null; anonymised: boolean; redo?: boolean },
+  /**
+   * redo: anonymised once, then marked for a fresh pass by "Redo all".
+   * earlier: its score was made with earlier scoring criteria (0038; only
+   * given when the criteria view is on). It waits for a re-score.
+   */
+  p: { id: string; score: number | null; anonymised: boolean; redo?: boolean; earlier?: { scoredAt: string | null } | null },
   ctx: JourneyContext,
 ): { stage: Stage; topic: JourneyPost['topic']; carousels: CarouselRef[]; why: string } {
   const carousels = ctx.carouselsByPost.get(p.id) ?? []
@@ -472,6 +496,14 @@ export function placePost(
       why: ctx.scoringQueued.has(p.id)
         ? 'Not scored yet — waiting in the scoring queue. Score all in Rating scores it.'
         : 'Not scored yet, and not in the queue. Use Queue unscored (Rating → Advanced).',
+    }
+  }
+  if (p.earlier) {
+    return {
+      stage: 'earlier',
+      topic: null,
+      carousels,
+      why: `Scored${p.earlier.scoredAt ? ` on ${fmtDay(p.earlier.scoredAt)}` : ''} with earlier criteria. Re-score it with the current ones (Rating) so it can go on to Topics.`,
     }
   }
   if (p.score < ctx.threshold) {
@@ -522,7 +554,15 @@ export function placePost(
   }
 }
 
-export async function loadPeriodPosts(period: Period, ctx: JourneyContext): Promise<JourneyPost[]> {
+/** Per post of the period, from scoring_status_for_period (0036). */
+export type PostCriteriaInfo = { state: 'current' | 'earlier' | 'unscored'; scored_at: string | null }
+
+export async function loadPeriodPosts(
+  period: Period,
+  ctx: JourneyContext,
+  /** Given only when the criteria view is on: posts scored with earlier criteria then wait for a re-score. */
+  criteria: Map<string, PostCriteriaInfo> | null = null,
+): Promise<JourneyPost[]> {
   const { from, to } = periodBounds(period)
   const rows = await fetchAll<RawRow>((a, b) =>
     supabase
@@ -543,7 +583,9 @@ export async function loadPeriodPosts(period: Period, ctx: JourneyContext): Prom
     const score = r.analyzed_posts ? Number(r.analyzed_posts.overall_relevance) : null
     const anonymised = Boolean(r.anonymized_posts_current?.current_result_id)
     const redo = r.anonymized_posts_current !== null && !anonymised
-    const placed = placePost({ id: r.id, score, anonymised, redo }, ctx)
+    const c = criteria?.get(r.id)
+    const earlier = score !== null && c?.state === 'earlier' ? { scoredAt: c.scored_at } : null
+    const placed = placePost({ id: r.id, score, anonymised, redo, earlier }, ctx)
     return {
       id: r.id,
       title: postTitle(r.post_title, r.post_text),
@@ -573,6 +615,8 @@ export type Summary = {
   inTopics: number
   inCarousels: number
   unscored: number
+  /** Scored with earlier criteria, waiting for a re-score (0 when the criteria view is off). */
+  earlier: number
   waitingAnonymise: number
   notGrouped: number
   draftsForPeriod: number
@@ -593,6 +637,7 @@ export function summarise(posts: JourneyPost[], ctx: JourneyContext, period: Per
     inTopics: count('topic'),
     inCarousels: count('carousel'),
     unscored: posts.filter((p) => p.stage === 'unscored').length,
+    earlier: posts.filter((p) => p.stage === 'earlier').length,
     waitingAnonymise: posts.filter((p) => p.stage === 'selected').length,
     notGrouped: posts.filter((p) => p.stage === 'anonymised').length,
     draftsForPeriod: forPeriod.filter((c) => c.status === 'draft').length,
@@ -600,7 +645,8 @@ export function summarise(posts: JourneyPost[], ctx: JourneyContext, period: Per
   }
 }
 
-export type NextStep = { text: string; to: string; action: string }
+/** criteria: the step comes from the scoring-criteria rule (0038), so preview frames it. */
+export type NextStep = { text: string; to: string; action: string; criteria?: boolean }
 
 export function nextStep(s: Summary, ctx: JourneyContext, period: Period): NextStep {
   if (s.collected === 0) {
@@ -611,6 +657,17 @@ export function nextStep(s: Summary, ctx: JourneyContext, period: Period): NextS
         : 'Nothing has been collected yet.',
       to: '/sources',
       action: 'Go to Sources',
+    }
+  }
+  if (s.earlier > 0) {
+    // Before anything else: nothing scored with earlier criteria goes on, so
+    // the period is not ready for Topics until these are re-scored.
+    const both = s.unscored > 0 ? ` (and ${s.unscored} not scored at all)` : ''
+    return {
+      text: `${s.earlier} post${s.earlier === 1 ? ' was' : 's were'} scored with earlier criteria${both}. Re-score ${s.earlier === 1 ? 'it' : 'them'} with the current criteria so ${s.earlier === 1 ? 'it goes' : 'they go'} on to Topics.`,
+      to: '/posts?tab=rescore',
+      action: 'Re-score in Rating',
+      criteria: true,
     }
   }
   if (s.unscored > 0) {

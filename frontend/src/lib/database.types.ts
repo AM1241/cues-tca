@@ -691,6 +691,7 @@ export type Database = {
           min_relevance_score: number
           period_end: string
           period_start: string
+          scoring_criteria: Json | null
           status: string
         }
         Insert: {
@@ -705,6 +706,7 @@ export type Database = {
           min_relevance_score: number
           period_end: string
           period_start: string
+          scoring_criteria?: Json | null
           status?: string
         }
         Update: {
@@ -719,6 +721,7 @@ export type Database = {
           min_relevance_score?: number
           period_end?: string
           period_start?: string
+          scoring_criteria?: Json | null
           status?: string
         }
         Relationships: []
@@ -2009,7 +2012,7 @@ export type Database = {
       purge_source: { Args: { p_source_id: string }; Returns: Json }
       queue_scoring: { Args: { p_mode?: string }; Returns: Json }
       read_anonymize_jobs: {
-        Args: { p_qty: number; p_vt: number }
+        Args: { p_current_criteria?: boolean; p_from?: string; p_qty: number; p_to?: string; p_vt: number }
         Returns: {
           message: Json
           msg_id: number
@@ -2116,12 +2119,15 @@ export type Database = {
       scoring_prompt_template: { Args: never; Returns: string }
       scoring_criteria_history: { Args: never; Returns: Json }
       scoring_editorial_key: { Args: { p_snapshot: Json }; Returns: string }
+      scoring_current_fingerprint: { Args: never; Returns: Json }
       scoring_prompt_version: { Args: never; Returns: string }
       scoring_status_for_period: {
         Args: { p_from: string; p_to: string }
         Returns: Json
       }
       scoring_theme_snapshot: { Args: never; Returns: Json }
+      topic_eligible_posts: { Args: { p_from: string; p_to: string }; Returns: Json }
+      record_clustering_run_criteria: { Args: { p_run_id: string }; Returns: Json }
       set_current_scoring_result: {
         Args: { p_raw_post_id: string; p_result_id: string }
         Returns: undefined

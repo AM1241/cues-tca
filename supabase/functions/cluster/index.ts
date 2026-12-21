@@ -1,7 +1,15 @@
 /**
  * POST /functions/v1/cluster
  *
- *   { "period_start": "2026-01-01T00:00:00Z", "period_end": "2026-02-01T00:00:00Z" }
+ *   { "period_start": "2026-01-01T00:00:00Z", "period_end": "2026-02-01T00:00:00Z",
+ *     "criteria": "current"? }
+ *
+ * With `criteria: "current"` (0038, the new Topics screen), step 1 takes only
+ * posts whose score in use was made with the current scoring criteria, checks
+ * the threshold against that score, and reports how many anonymised posts of
+ * the period were left out for carrying earlier criteria (totals.
+ * left_out_earlier). Without it, the input is as before. Either way the run
+ * records which criteria its posts carry (clustering_runs.scoring_criteria).
  *
  * On-demand, recompute-all clustering over one editorial batch (a caller-
  * specified date window) — see PHASE4_REQUIREMENTS.md §3. Flow:
@@ -54,8 +62,10 @@ import {
   createClusteringRun,
   failClusteringRun,
   getConfig,
+  getCurrentEligiblePosts,
   getEligiblePosts,
   getExistingEmbeddings,
+  recordClusteringRunCriteria,
   recordClusteringRunInput,
   recordEmbeddingOutcome,
   upsertEmbedding,
@@ -75,11 +85,17 @@ export interface ClusterDeps {
 interface ClusterRequestBody {
   period_start: string;
   period_end: string;
+  /** `criteria: "current"` (0038): only posts scored with the current criteria. */
+  currentOnly: boolean;
 }
 
 function parseBody(body: Record<string, unknown>): ClusterRequestBody {
   const start = body.period_start;
   const end = body.period_end;
+  const criteria = body.criteria;
+  if (criteria !== undefined && criteria !== null && criteria !== "current") {
+    throw new RequestError(400, 'criteria, when given, must be "current".');
+  }
   if (typeof start !== "string" || typeof end !== "string") {
     throw new RequestError(400, "period_start and period_end are required ISO timestamps.");
   }
@@ -91,7 +107,7 @@ function parseBody(body: Record<string, unknown>): ClusterRequestBody {
   if (endDate < startDate) {
     throw new RequestError(400, "period_end must not be before period_start.");
   }
-  return { period_start: startDate.toISOString(), period_end: endDate.toISOString() };
+  return { period_start: startDate.toISOString(), period_end: endDate.toISOString(), currentOnly: criteria === "current" };
 }
 
 export async function handleCluster(req: Request, deps: ClusterDeps = {}): Promise<Response> {
@@ -119,7 +135,7 @@ export async function handleCluster(req: Request, deps: ClusterDeps = {}): Promi
     // internal secret for programmatic triggering. No restriction to one kind.
     const actor = await authenticate(req, body as Record<string, unknown>);
 
-    const { period_start, period_end } = parseBody(body as Record<string, unknown>);
+    const { period_start, period_end, currentOnly } = parseBody(body as Record<string, unknown>);
 
     const apiKey = Deno.env.get("OPENAI_API_KEY");
     if (!apiKey) throw new RequestError(500, "OPENAI_API_KEY is not configured.");
@@ -138,7 +154,17 @@ export async function handleCluster(req: Request, deps: ClusterDeps = {}): Promi
       ? (config.themes as unknown[]).filter((t): t is string => typeof t === "string")
       : [];
 
-    const eligible = await getEligiblePosts(db, period_start, period_end, config.min_relevance_score);
+    // With criteria "current", posts whose score is from earlier criteria are
+    // left out and counted, so the screen can say how many and why (0038).
+    let eligible: Awaited<ReturnType<typeof getEligiblePosts>>;
+    let leftOutEarlier: number | undefined;
+    if (currentOnly) {
+      const r = await getCurrentEligiblePosts(db, period_start, period_end);
+      eligible = r.posts;
+      leftOutEarlier = r.leftOutEarlier;
+    } else {
+      eligible = await getEligiblePosts(db, period_start, period_end, config.min_relevance_score);
+    }
 
     if (eligible.length === 0) {
       // Nothing to do at all — no run row, this is not a failure.
@@ -146,7 +172,10 @@ export async function handleCluster(req: Request, deps: ClusterDeps = {}): Promi
         ok: true,
         run_id: null,
         period_start, period_end,
-        totals: { eligible: 0, embedded: 0, embedding_failed: 0, clusters: 0, unclustered: 0 },
+        totals: {
+          eligible: 0, embedded: 0, embedding_failed: 0, clusters: 0, unclustered: 0,
+          ...(leftOutEarlier !== undefined ? { left_out_earlier: leftOutEarlier } : {}),
+        },
         clusters: [],
       }, 200, origin);
     }
@@ -169,6 +198,15 @@ export async function handleCluster(req: Request, deps: ClusterDeps = {}): Promi
       db, runId,
       eligible.map((p) => ({ rawPostId: p.raw_post_id, anonymizeResultId: p.anonymize_result_id })),
     );
+
+    // Which scoring criteria this grouping's posts carry, so Topics can tell a
+    // grouping made with earlier criteria (0038). Bookkeeping only: a failure
+    // here must not fail the grouping itself.
+    try {
+      await recordClusteringRunCriteria(db, runId);
+    } catch (e) {
+      console.error("cluster: could not record the run's scoring criteria:", (e as Error).message);
+    }
 
     // Step: reuse existing embeddings (keyed by anonymize_result_id + model),
     // embed only posts missing one.
@@ -268,6 +306,7 @@ export async function handleCluster(req: Request, deps: ClusterDeps = {}): Promi
         embedding_failed: embeddingWarnings.length,
         clusters: clusterInputs.length,
         unclustered: unclustered.length,
+        ...(leftOutEarlier !== undefined ? { left_out_earlier: leftOutEarlier } : {}),
       },
       clusters: clusterInputs.map((c) => ({ label: c.label, label_failed: c.label_failed, post_count: c.post_ids.length })),
       warnings: embeddingWarnings,

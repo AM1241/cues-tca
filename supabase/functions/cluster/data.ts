@@ -64,6 +64,33 @@ export async function getEligiblePosts(
     }));
 }
 
+/**
+ * Topics' input when the caller asks for the current criteria only (0038):
+ * the same posts as getEligiblePosts, except that a post counts only if its
+ * score in use was made with the current scoring criteria, and the threshold
+ * is checked against that score rather than the copy taken at anonymisation.
+ * Same window (both ends included) and the same raw_post_id order.
+ */
+export async function getCurrentEligiblePosts(
+  db: SupabaseClient,
+  periodStart: string,
+  periodEnd: string,
+): Promise<{ posts: EligiblePost[]; leftOutEarlier: number }> {
+  const { data, error } = await db.rpc("topic_eligible_posts", { p_from: periodStart, p_to: periodEnd });
+  if (error) throw new Error(`topic_eligible_posts failed: ${error.message}`);
+  const d = (data ?? {}) as { posts?: EligiblePost[]; left_out_earlier?: number };
+  return {
+    posts: (d.posts ?? []).map((p) => ({ ...p, overall_relevance: Number(p.overall_relevance) })),
+    leftOutEarlier: Number(d.left_out_earlier ?? 0),
+  };
+}
+
+/** Records which scoring criteria the run's input posts carry (0038). */
+export async function recordClusteringRunCriteria(db: SupabaseClient, runId: string): Promise<void> {
+  const { error } = await db.rpc("record_clustering_run_criteria", { p_run_id: runId });
+  if (error) throw new Error(`record_clustering_run_criteria failed: ${error.message}`);
+}
+
 export interface ExistingEmbedding {
   anonymize_result_id: string;
   embedding: number[];

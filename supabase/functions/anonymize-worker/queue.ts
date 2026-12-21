@@ -39,10 +39,14 @@ export async function readJobs(
   qty: number,
   vt: number = VISIBILITY_TIMEOUT_SECONDS,
   period: PublishedWindow | null = null,
+  /** 0038: claim only posts whose score in use was made with the current criteria. */
+  currentCriteria = false,
 ): Promise<QueueMessage[]> {
-  const args = period
+  const args: Record<string, unknown> = period
     ? { p_vt: vt, p_qty: qty, p_from: period.from, p_to: period.to }
     : { p_vt: vt, p_qty: qty };
+  // Sent only when asked, so every other call is the same call as before 0038.
+  if (currentCriteria) args.p_current_criteria = true;
   const { data, error } = await db.rpc("read_anonymize_jobs", args);
   if (error) throw new Error(`read_anonymize_jobs failed: ${error.message}`);
   return (data ?? []) as QueueMessage[];

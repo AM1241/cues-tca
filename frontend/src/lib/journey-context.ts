@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { JourneyContext, JourneyPost, NextStep, Period, PeriodChoice, Summary } from './journey'
+import type { PeriodStatus } from './scoringCriteria'
 
 export type JourneyState = {
   choice: PeriodChoice
@@ -8,6 +9,8 @@ export type JourneyState = {
   ctx: JourneyContext | null
   /** Posts PUBLISHED in the period, newest first. */
   posts: JourneyPost[] | null
+  /** The period's posts against the scoring criteria; null when the criteria view is off (0036/0038). */
+  criteria: PeriodStatus | null
   summary: Summary | null
   next: NextStep | null
   loading: boolean

@@ -7,7 +7,9 @@ import { StagePill } from '../components/StagePill'
 import { GenerationHistory } from '../components/GenerationHistory'
 import { functionErrorMessage } from '../lib/functionError'
 import { useJourney } from '../lib/journey-context'
-import { fmtCalendarDay, fmtDay, fmtPeriod, overlaps, periodBounds, shortName, type ClusterInfo, type JourneyPost } from '../lib/journey'
+import { fmtCalendarDay, fmtDay, fmtPeriod, overlaps, periodBounds, runIsCurrent, shortName, type ClusterInfo, type JourneyPost } from '../lib/journey'
+import { useChange } from '../lib/preview-context'
+import { ChangeMark } from '../components/ChangeMark'
 
 /** Mirrors MAX_PUBLICATION_THEMES in supabase/functions/generate/prompt.ts (see classic Clusters.tsx). */
 const MAX_PUBLICATION_THEMES = 8
@@ -17,7 +19,8 @@ type RunPost = {
   generalized_source_name: string
   overall_relevance: number
   anonymized_text: string
-  raw_posts: { published_at: string } | null
+  /** analyzed_posts only with the criteria view on: the score in use now (0038). */
+  raw_posts: { published_at: string; analyzed_posts?: { overall_relevance: number } | null } | null
 }
 
 function excerpt(text: string, n = 120): string {
@@ -32,7 +35,13 @@ function excerpt(text: string, n = 120): string {
  * period, so Run clustering groups exactly what Rating just showed.
  */
 export function TopicsJourney() {
-  const { ctx, posts, period, error, refresh, openPost } = useJourney()
+  const { ctx, posts, period, error, refresh, openPost, criteria, summary } = useJourney()
+  // Step 1, scoring criteria (0038): with the view on, only posts scored with
+  // the current criteria are anonymised, grouped and made into a carousel.
+  // Off, this screen behaves exactly as before.
+  const criteriaOn = useChange('scoring-criteria')
+  const currentCriteria = criteriaOn ? (criteria?.criteria ?? null) : null
+  const earlierInPeriod = criteriaOn ? (summary?.earlier ?? 0) : 0
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const runParam = params.get('run')
@@ -80,6 +89,8 @@ export function TopicsJourney() {
   }, [ctx, runParam, period])
   const run = ctx?.runs.find((r) => r.id === runId) ?? null
   const runMatchesPeriod = run ? overlaps(run.period_start, run.period_end, period) : false
+  // A grouping made with other criteria cannot become a carousel (0038).
+  const runCurrent = !currentCriteria || !run ? true : runIsCurrent(run, currentCriteria)
 
   function selectRun(id: string) {
     const next = new URLSearchParams(params)
@@ -102,7 +113,11 @@ export function TopicsJourney() {
       ids.length
         ? supabase
             .from('anonymized_posts_current')
-            .select('raw_post_id, generalized_source_name, overall_relevance, anonymized_text, raw_posts!inner ( published_at )')
+            .select(
+              criteriaOn
+                ? 'raw_post_id, generalized_source_name, overall_relevance, anonymized_text, raw_posts!inner ( published_at, analyzed_posts ( overall_relevance ) )'
+                : 'raw_post_id, generalized_source_name, overall_relevance, anonymized_text, raw_posts!inner ( published_at )',
+            )
             .in('raw_post_id', ids)
         : Promise.resolve({ data: [], error: null }),
       supabase
@@ -120,7 +135,7 @@ export function TopicsJourney() {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ctx, runId])
+  }, [ctx, runId, criteriaOn])
 
   const topics = useMemo(() => {
     if (!ctx || !runId) return []
@@ -169,7 +184,14 @@ export function TopicsJourney() {
     const token = sessionData.session?.access_token
     const { from, to } = periodBounds(period)
     const { data, error } = await supabase.functions.invoke('anonymize-worker', {
-      body: { backfill: true, batch_size: anonBatch, period_start: from, period_end: to },
+      body: {
+        backfill: true,
+        batch_size: anonBatch,
+        period_start: from,
+        period_end: to,
+        // Skip posts scored with earlier criteria (0038).
+        ...(criteriaOn ? { current_criteria: true } : {}),
+      },
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
     if (error) return { ok: false, message: await functionErrorMessage(error, 'Anonymisation failed') }
@@ -246,6 +268,8 @@ export function TopicsJourney() {
       body: {
         period_start: new Date(`${period.start}T00:00:00Z`).toISOString(),
         period_end: new Date(`${period.end}T23:59:59Z`).toISOString(),
+        // Only posts scored with the current criteria, at their current score (0038).
+        ...(criteriaOn ? { criteria: 'current' } : {}),
       },
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
@@ -254,12 +278,24 @@ export function TopicsJourney() {
     if (data?.ok === false) {
       toast.error(data.error ?? 'Clustering failed')
     } else if (!data?.run_id) {
+      const left = Number(data?.totals?.left_out_earlier ?? 0)
       toast.error(
-        `No anonymised post scoring ${ctx?.threshold ?? 50} or more was published in ${fmtPeriod(period)}, so there was nothing to group.`,
+        criteriaOn
+          ? `No anonymised post of ${fmtPeriod(period)} has a score of ${ctx?.threshold ?? 50} or more with the current criteria, so there was nothing to group.${
+              left > 0 ? ` ${left} post(s) were left out because they were scored with earlier criteria: re-score them in Rating.` : ''
+            }`
+          : `No anonymised post scoring ${ctx?.threshold ?? 50} or more was published in ${fmtPeriod(period)}, so there was nothing to group.`,
       )
     } else {
       const t = data.totals
-      toast.success(t ? `${t.clusters} topic(s) from ${t.eligible} post(s)` : 'Clustering complete')
+      const left = Number(t?.left_out_earlier ?? 0)
+      toast.success(
+        t
+          ? `${t.clusters} topic(s) from ${t.eligible} post(s)${
+              left > 0 ? `. ${left} post(s) scored with earlier criteria were left out.` : ''
+            }`
+          : 'Clustering complete',
+      )
     }
     await refresh()
     if (data?.run_id) selectRun(data.run_id)
@@ -354,6 +390,26 @@ export function TopicsJourney() {
         </div>
       )}
 
+      {earlierInPeriod > 0 && (
+        <ChangeMark change="scoring-criteria" item="topics-earlier" className="mb-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-yellow-300 bg-yellow-50 px-4 py-3 text-sm">
+            <p className="text-yellow-900">
+              <span className="font-semibold">
+                {earlierInPeriod} post{earlierInPeriod === 1 ? '' : 's'} of this period {earlierInPeriod === 1 ? 'was' : 'were'} scored with earlier criteria.
+              </span>{' '}
+              {earlierInPeriod === 1 ? 'It is' : 'They are'} left out of anonymising, grouping and the carousel until{' '}
+              {earlierInPeriod === 1 ? 'it is' : 'they are'} re-scored with the current criteria.
+            </p>
+            <Link
+              to="/posts?tab=rescore"
+              className="shrink-0 rounded-md bg-yellow-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-yellow-500"
+            >
+              Re-score in Rating →
+            </Link>
+          </div>
+        </ChangeMark>
+      )}
+
       {(waitingAnon.length > 0 || readyNotGrouped.length > 0) && (
         <Card className="mb-5">
           <h2 className="text-sm font-semibold text-slate-900">Selected posts of this period not in a topic yet</h2>
@@ -392,11 +448,13 @@ export function TopicsJourney() {
               {ctx.runs.map((r) => {
                 const n = ctx.carousels.filter((c) => c.clustering_run_id === r.id).length
                 const nTopics = [...ctx.clusters.values()].filter((c) => c.clustering_run_id === r.id).length
+                const earlierRun = currentCriteria !== null && !runIsCurrent(r, currentCriteria)
                 return (
                   <option key={r.id} value={r.id}>
                     made {fmtDay(r.created_at)} · covers {fmtCalendarDay(r.period_start)} – {fmtCalendarDay(r.period_end)} · {nTopics} topic
                     {nTopics === 1 ? '' : 's'} · {n} carousel{n === 1 ? '' : 's'}
                     {r.status !== 'completed' ? ` (${r.status})` : ''}
+                    {earlierRun ? ' · earlier criteria' : ''}
                   </option>
                 )
               })}
@@ -413,7 +471,25 @@ export function TopicsJourney() {
             </div>
           )}
 
-          {run && run.status === 'completed' && topics.length > 0 && (
+          {run && run.status === 'completed' && !runCurrent && (
+            <ChangeMark change="scoring-criteria" item="topics-grouping-earlier" className="mb-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-yellow-300 bg-yellow-50 px-4 py-3 text-sm">
+                <p className="max-w-3xl text-yellow-900">
+                  <span className="font-semibold">
+                    This grouping was made with {run.scoring_criteria ? 'earlier scoring criteria' : 'mixed or unrecorded scoring criteria'}.
+                  </span>{' '}
+                  A carousel from it would not match the current criteria, so it cannot be made from here. Run clustering to
+                  group the posts of {fmtPeriod(period)} that are scored with the current criteria. Carousels already made from
+                  it stay in Review.
+                </p>
+                <Button variant="primary" onClick={runClustering} disabled={busy}>
+                  {running ? 'Grouping…' : `Run clustering for ${fmtPeriod(period)}`}
+                </Button>
+              </div>
+            </ChangeMark>
+          )}
+
+          {run && run.status === 'completed' && topics.length > 0 && runCurrent && (
             <div className="mb-5 rounded-lg border border-indigo-200 bg-indigo-50/40 p-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
@@ -494,7 +570,7 @@ export function TopicsJourney() {
                         .map((id) => ({ id, p: runPosts.get(id) }))
                         .sort((a, b) => (b.p?.raw_posts?.published_at ?? '').localeCompare(a.p?.raw_posts?.published_at ?? ''))
                         .map(({ id, p }) => (
-                          <RunPostRow key={id} id={id} post={p} onOpen={openPost} />
+                          <RunPostRow key={id} id={id} post={p} onOpen={openPost} currentScore={criteriaOn} />
                         ))}
                     </ul>
                   </Card>
@@ -512,7 +588,7 @@ export function TopicsJourney() {
                       .map((id) => ({ id, p: runPosts.get(id) }))
                       .sort((a, b) => (b.p?.raw_posts?.published_at ?? '').localeCompare(a.p?.raw_posts?.published_at ?? ''))
                       .map(({ id, p }) => (
-                        <RunPostRow key={id} id={id} post={p} onOpen={openPost} />
+                        <RunPostRow key={id} id={id} post={p} onOpen={openPost} currentScore={criteriaOn} />
                       ))}
                   </ul>
                 </details>
@@ -635,7 +711,20 @@ export function TopicsJourney() {
   )
 }
 
-function RunPostRow({ id, post, onOpen }: { id: string; post: RunPost | undefined; onOpen: (id: string) => void }) {
+function RunPostRow({
+  id,
+  post,
+  onOpen,
+  currentScore = false,
+}: {
+  id: string
+  post: RunPost | undefined
+  onOpen: (id: string) => void
+  /** Show the score in use now rather than the copy taken at anonymisation (0038). */
+  currentScore?: boolean
+}) {
+  const now = currentScore ? post?.raw_posts?.analyzed_posts?.overall_relevance : undefined
+  const score = now !== undefined && now !== null ? Number(now) : post?.overall_relevance
   return (
     <li>
       <button onClick={() => onOpen(id)} className="block w-full px-4 py-2.5 text-left hover:bg-slate-50">
@@ -643,7 +732,7 @@ function RunPostRow({ id, post, onOpen }: { id: string; post: RunPost | undefine
           <span>
             {post?.raw_posts ? fmtDay(post.raw_posts.published_at) : '—'} · {post?.generalized_source_name ?? '—'}
           </span>
-          <span className="tabular-nums font-medium text-slate-700">{post ? Math.round(post.overall_relevance) : ''}</span>
+          <span className="tabular-nums font-medium text-slate-700">{score !== undefined ? Math.round(score) : ''}</span>
         </div>
         <p className="mt-0.5 text-sm text-slate-800">{post ? excerpt(post.anonymized_text) : 'Text no longer available.'}</p>
       </button>

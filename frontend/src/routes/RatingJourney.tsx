@@ -13,13 +13,19 @@ import { useJourney } from '../lib/journey-context'
 import { fmtDayHeading, fmtDayTime, goesForward, periodBounds, type JourneyPost } from '../lib/journey'
 import { loadPeriodStatus, rescorePeriod, type CriteriaTheme, type Differs, type PeriodStatus } from '../lib/scoringCriteria'
 
-type Tab = 'forward' | 'stopped' | 'unscored' | 'all'
+type Tab = 'forward' | 'rescore' | 'stopped' | 'unscored' | 'all'
 type Sort = 'newest' | 'score'
 type CriteriaFilter = 'all' | 'current' | 'earlier'
 type PostCriteria = { state: 'current' | 'earlier' | 'unscored'; differs: Differs[]; scored_at: string | null }
 
 const TABS: { key: Tab; label: string; hint: string }[] = [
   { key: 'forward', label: 'Going forward', hint: 'Selected: these go on to Topics' },
+  // Only with the criteria view on (0038).
+  {
+    key: 'rescore',
+    label: 'Needs re-scoring',
+    hint: 'Scored with earlier criteria: they go on only after a re-score with the current criteria',
+  },
   { key: 'stopped', label: 'Stopped here', hint: 'Scored below the threshold' },
   { key: 'unscored', label: 'Not scored yet', hint: 'Waiting to be scored' },
   { key: 'all', label: 'All', hint: 'Everything published in the period' },
@@ -28,6 +34,7 @@ const TABS: { key: Tab; label: string; hint: string }[] = [
 function inTab(p: JourneyPost, tab: Tab): boolean {
   if (tab === 'all') return true
   if (tab === 'unscored') return p.stage === 'unscored'
+  if (tab === 'rescore') return p.stage === 'earlier'
   if (tab === 'stopped') return p.stage === 'below'
   return goesForward(p.stage)
 }
@@ -48,11 +55,13 @@ export function RatingJourney() {
   const { posts, ctx, error, refresh, openPost, period } = useJourney()
   const toast = useToast()
   const [params, setParams] = useSearchParams()
-  const tab = (params.get('tab') as Tab) || 'forward'
   const sort = (params.get('sort') as Sort) || 'newest'
   // Step 1 (scoring criteria): until released, only in preview (lib/changes.ts).
   // Off, this screen behaves exactly as it did before 0036.
   const criteriaOn = useChange('scoring-criteria')
+  const tabParam = (params.get('tab') as Tab) || 'forward'
+  const tab: Tab = tabParam === 'rescore' && !criteriaOn ? 'forward' : tabParam
+  const tabs = criteriaOn ? TABS : TABS.filter((t) => t.key !== 'rescore')
   const criteriaFilter = criteriaOn ? (params.get('criteria') as CriteriaFilter) || 'all' : 'all'
   const [sourceFilter, setSourceFilter] = useState('all')
   const [onlyNew, setOnlyNew] = useState(false)
@@ -114,9 +123,10 @@ export function RatingJourney() {
     [posts, sourceFilter, onlyNew, criteriaFilter, criteriaOf],
   )
   const counts = useMemo(() => {
-    const c: Record<Tab, number> = { forward: 0, stopped: 0, unscored: 0, all: base.length }
+    const c: Record<Tab, number> = { forward: 0, rescore: 0, stopped: 0, unscored: 0, all: base.length }
     for (const p of base) {
       if (p.stage === 'unscored') c.unscored++
+      else if (p.stage === 'earlier') c.rescore++
       else if (p.stage === 'below') c.stopped++
       else c.forward++
     }
@@ -440,18 +450,33 @@ export function RatingJourney() {
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex overflow-hidden rounded-md border border-slate-300 text-sm" role="tablist">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              role="tab"
-              aria-selected={tab === t.key}
-              title={t.hint}
-              onClick={() => setParam('tab', t.key)}
-              className={`px-3 py-1.5 font-medium ${tab === t.key ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 hover:bg-slate-100'}`}
-            >
-              {t.label} <span className={tab === t.key ? 'text-slate-300' : 'text-slate-400'}>{counts[t.key]}</span>
-            </button>
-          ))}
+          {tabs.map((t) => {
+            const button = (
+              <button
+                key={t.key}
+                role="tab"
+                aria-selected={tab === t.key}
+                title={t.hint}
+                onClick={() => setParam('tab', t.key)}
+                className={`px-3 py-1.5 font-medium ${
+                  tab === t.key
+                    ? 'bg-slate-900 text-white'
+                    : t.key === 'rescore' && counts.rescore > 0
+                      ? 'bg-yellow-50 text-yellow-900 hover:bg-yellow-100'
+                      : 'bg-white text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {t.label} <span className={tab === t.key ? 'text-slate-300' : 'text-slate-400'}>{counts[t.key]}</span>
+              </button>
+            )
+            return t.key === 'rescore' ? (
+              <ChangeMark key={t.key} change="scoring-criteria" item="rescore-tab" inline>
+                {button}
+              </ChangeMark>
+            ) : (
+              button
+            )
+          })}
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -531,7 +556,9 @@ export function RatingJourney() {
               ? 'No post was published in the working period. Change the period above, or collect again in Sources.'
               : criteriaFilter !== 'all'
                 ? `No post here was scored with ${criteriaFilter === 'current' ? 'the current' : 'earlier'} criteria.`
-                : tab === 'forward'
+                : tab === 'rescore'
+                  ? 'Nothing needs re-scoring: every score in this period was made with the current criteria.'
+                  : tab === 'forward'
                   ? `No post in this period has reached ${ctx.threshold} yet.`
                   : tab === 'unscored'
                     ? 'Every post in this period has a score.'

@@ -4,6 +4,7 @@ import { STAGE_LABEL, type Stage } from '../lib/journey'
 // the same on Rating, Topics, Review and in the journey panel.
 const STAGE_STYLE: Record<Stage, string> = {
   unscored: 'bg-slate-100 text-slate-500',
+  earlier: 'bg-yellow-100 text-yellow-900',
   below: 'bg-slate-100 text-slate-600',
   selected: 'bg-amber-100 text-amber-800',
   anonymised: 'bg-sky-100 text-sky-800',
