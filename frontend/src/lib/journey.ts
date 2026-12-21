@@ -469,6 +469,8 @@ export function placePost(
    */
   p: { id: string; score: number | null; anonymised: boolean; redo?: boolean; earlier?: { scoredAt: string | null } | null },
   ctx: JourneyContext,
+  /** criteriaOn: step 1's Score all first queues every unscored post, so none needs Advanced. */
+  opts: { criteriaOn?: boolean } = {},
 ): { stage: Stage; topic: JourneyPost['topic']; carousels: CarouselRef[]; why: string } {
   const carousels = ctx.carouselsByPost.get(p.id) ?? []
   const newestRun = (ctx.runsByPost.get(p.id) ?? [])[0]
@@ -495,7 +497,9 @@ export function placePost(
       carousels,
       why: ctx.scoringQueued.has(p.id)
         ? 'Not scored yet — waiting in the scoring queue. Score all in Rating scores it.'
-        : 'Not scored yet, and not in the queue. Use Queue unscored (Rating → Advanced).',
+        : opts.criteriaOn
+          ? 'Not scored yet. Score all in Rating scores it.'
+          : 'Not scored yet, and not in the queue. Use Queue unscored (Rating → Advanced).',
     }
   }
   if (p.earlier) {
@@ -585,7 +589,7 @@ export async function loadPeriodPosts(
     const redo = r.anonymized_posts_current !== null && !anonymised
     const c = criteria?.get(r.id)
     const earlier = score !== null && c?.state === 'earlier' ? { scoredAt: c.scored_at } : null
-    const placed = placePost({ id: r.id, score, anonymised, redo, earlier }, ctx)
+    const placed = placePost({ id: r.id, score, anonymised, redo, earlier }, ctx, { criteriaOn: criteria !== null })
     return {
       id: r.id,
       title: postTitle(r.post_title, r.post_text),

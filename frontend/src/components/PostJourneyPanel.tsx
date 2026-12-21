@@ -171,7 +171,7 @@ export function PostJourneyPanel({
   // Scored with earlier criteria (0038): it waits for a re-score. Known once
   // the history has loaded, and only with the criteria view on.
   const earlier = score !== null && inUse && inUse.differs.length > 0 ? { scoredAt: inUse.scored_at } : null
-  const placed = detail ? placePost({ id: detail.id, score, anonymised: anonymised !== null, redo, earlier }, ctx) : null
+  const placed = detail ? placePost({ id: detail.id, score, anonymised: anonymised !== null, redo, earlier }, ctx, { criteriaOn }) : null
   const runIds = ctx.runsByPost.get(rawPostId) ?? []
   const newestRun = runIds[0] ? ctx.runs.find((r) => r.id === runIds[0]) : undefined
   // Read straight from the grouping, not from placePost: a post whose
@@ -238,6 +238,8 @@ export function PostJourneyPanel({
                   {score === null ? (
                     ctx.scoringQueued.has(rawPostId) ? (
                       'Waiting in the scoring queue. Score all in Rating scores the period, newest posts first.'
+                    ) : criteriaOn ? (
+                      'Not scored yet. Score all in Rating scores it, newest posts first.'
                     ) : (
                       'Not in the scoring queue. Queue unscored (Rating → Advanced) adds it.'
                     )

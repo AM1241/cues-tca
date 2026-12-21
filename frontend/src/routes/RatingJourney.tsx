@@ -570,15 +570,18 @@ export function RatingJourney() {
       <details className="mt-6 rounded-md border border-slate-200 bg-white">
         <summary className="cursor-pointer px-3 py-2 text-sm font-semibold text-slate-700">Advanced</summary>
         <div className="space-y-4 border-t border-slate-200 p-3 text-sm">
-          <div className="flex items-start gap-4">
-            <Button onClick={() => queue('unscored')} disabled={queueing || scoring} className="shrink-0">
-              {queueing ? 'Queueing…' : 'Queue unscored'}
-            </Button>
-            <p className="text-xs text-slate-500">
-              New posts join the scoring line by themselves when they are collected. Use this only if a post says it is
-              not in the queue, for example after a failed attempt. It costs nothing by itself.
-            </p>
-          </div>
+          {/* Step 1: Score all queues every unscored post itself, so this is not needed. */}
+          {!criteriaOn && (
+            <div className="flex items-start gap-4">
+              <Button onClick={() => queue('unscored')} disabled={queueing || scoring} className="shrink-0">
+                {queueing ? 'Queueing…' : 'Queue unscored'}
+              </Button>
+              <p className="text-xs text-slate-500">
+                New posts join the scoring line by themselves when they are collected. Use this only if a post says it is
+                not in the queue, for example after a failed attempt. It costs nothing by itself.
+              </p>
+            </div>
+          )}
           <div className="flex items-start gap-4">
             <Button onClick={() => setConfirmingRescore(true)} disabled={queueing || scoring} className="shrink-0">
               Re-score all…
