@@ -1941,3 +1941,25 @@ No sign-in.
   Settings themes.
 - Next: the operator reviews step 1 in preview. Release = `released: true` + push, on his
   "εγκρίνω".
+
+**Added to step 1 on 2026-12-21, live hidden (`bae1e43`, `index-cTyHpHt3.js`).** The
+operator, looking at a post's theme bars in preview, asked why they still showed the
+September themes and could not tell which posts had soil/regenerative. A read-only check
+answered it: all 703 current scores are from one set of criteria (the six September themes,
+28/08–14/12). None is from soil/regenerative, and there has been no score since 14/12. Two
+stray test scores of 27–28/08 are not in use.
+
+So that the screen says it by itself:
+- A line above the theme bars, on each Rating row and in the post panel: "Scored <day> with
+  the current themes" (green), or "Scored <day> with earlier themes (now: <Settings
+  themes>)" (amber). It is the `ScoredWithLine` component.
+- The new `ChangeItem.added` gives a piece added after its change its own date. The date
+  shows on the frame label, the hover and the panel ("νέο · 21 Δεκ").
+- The row's score number is now a block, so "earlier criteria" always sits under it.
+
+Checks:
+- Tested on a fresh local load of the 17/12 copy, with 30 locally simulated soil/regenerative
+  scores: 50 lines, 30 green and 20 amber.
+- With preview off: no line, no frame, no badge.
+- `npm run build` and oxlint clean.
+- The live bundle is byte-identical to the local build and still has `released:!1`.
