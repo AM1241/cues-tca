@@ -13,10 +13,10 @@ import {
 } from '../lib/journey'
 import { Badge, Spinner } from './ui'
 import { StagePill } from './StagePill'
-import { ScoringHistory } from './ScoringCriteria'
+import { ScoredWithLine, ScoringHistory } from './ScoringCriteria'
 import { ChangeMark } from './ChangeMark'
 import { useChange } from '../lib/preview-context'
-import { loadPostScoringHistory, type ScoreHistoryEntry } from '../lib/scoringCriteria'
+import { loadCurrentCriteria, loadPostScoringHistory, type CurrentCriteria, type ScoreHistoryEntry } from '../lib/scoringCriteria'
 
 type Detail = {
   id: string
@@ -101,6 +101,7 @@ export function PostJourneyPanel({
   // Every score this post ever had, with its criteria (0036). Optional: the
   // panel works without it if the call fails.
   const [history, setHistory] = useState<ScoreHistoryEntry[]>([])
+  const [current, setCurrent] = useState<CurrentCriteria | null>(null)
   const criteriaOn = useChange('scoring-criteria')
 
   useEffect(() => {
@@ -114,6 +115,19 @@ export function PostJourneyPanel({
       cancelled = true
     }
   }, [rawPostId, criteriaOn])
+
+  // The criteria in Settings now, named in the line above the theme scores.
+  useEffect(() => {
+    let cancelled = false
+    if (!criteriaOn) return
+    loadCurrentCriteria()
+      .then((c) => !cancelled && setCurrent(c))
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [criteriaOn])
+  const inUse = history.find((h) => h.is_current) ?? null
 
   useEffect(() => {
     let cancelled = false
@@ -227,6 +241,16 @@ export function PostJourneyPanel({
                   ) : (
                     <>
                       {detail.analyzed_posts?.reason_for_score && <p className="italic">“{detail.analyzed_posts.reason_for_score}”</p>}
+                      {inUse && current && (
+                        <ChangeMark change="scoring-criteria" item="scored-with" className="mt-5">
+                          <ScoredWithLine
+                            state={inUse.differs.length === 0 ? 'current' : 'earlier'}
+                            differs={inUse.differs}
+                            scoredAt={inUse.scored_at}
+                            current={current}
+                          />
+                        </ChangeMark>
+                      )}
                       <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1">
                         {Object.entries(detail.analyzed_posts?.relevance_scores ?? {}).map(([theme, v]) => (
                           <div key={theme} className="flex items-center justify-between gap-2 text-xs">

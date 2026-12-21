@@ -51,7 +51,7 @@ export function ChangeMark({
           className="pointer-events-none absolute -top-[17px] left-2 z-[3] whitespace-nowrap rounded px-1.5 py-px text-[10px] font-semibold text-white shadow-sm"
           style={{ background: c.color }}
         >
-          Βήμα {c.step} · {fmtChangeDate(c.date)}
+          Βήμα {c.step} · {fmtChangeDate(c.items[item]?.added ?? c.date)}
         </span>
       )}
       {children}

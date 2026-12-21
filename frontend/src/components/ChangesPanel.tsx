@@ -79,6 +79,11 @@ export function ChangesPanel() {
                     <li key={key} className="flex items-start justify-between gap-3">
                       <span className="text-slate-700" title={it.explain}>
                         {it.title}
+                        {it.added && (
+                          <span className="ml-1.5 whitespace-nowrap rounded bg-violet-100 px-1 py-px text-[10px] font-semibold text-violet-800">
+                            νέο · {fmtChangeDate(it.added)}
+                          </span>
+                        )}
                       </span>
                       {on && (
                         <button className="shrink-0 text-xs font-medium underline" style={{ color: c.color }} onClick={() => show(it.route, `${c.id}:${key}`)}>
@@ -151,7 +156,7 @@ function TipOverlay() {
     >
       <p className="mb-1 flex items-center gap-1.5">
         <span className="rounded px-1 py-px text-[10px] font-semibold text-white" style={{ background: c.color }}>
-          Βήμα {c.step} · {fmtChangeDate(c.date)}
+          Βήμα {c.step} · {fmtChangeDate(it.added ?? c.date)}
         </span>
         <span className="font-semibold text-slate-900">{it.title}</span>
       </p>

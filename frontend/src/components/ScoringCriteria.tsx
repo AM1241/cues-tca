@@ -187,6 +187,47 @@ function FilterChip({
   )
 }
 
+/**
+ * One line above a post's theme scores: which criteria those bars come from.
+ * Without it, the September themes on an old score read as if they were the
+ * themes in Settings now (the operator's question of 2026-12-21).
+ */
+export function ScoredWithLine({
+  state,
+  differs,
+  scoredAt,
+  current,
+}: {
+  state: 'current' | 'earlier'
+  differs: Differs[]
+  scoredAt: string | null
+  current: { name: string | null; themes: CriteriaTheme[] }
+}) {
+  const when = scoredAt ? ` ${fmtDay(scoredAt)}` : ''
+  const labels = current.themes.map((t) => t.label)
+  const now = current.name?.trim() || (labels.length <= 3 ? labels.join(', ') : `${labels.slice(0, 2).join(', ')} +${labels.length - 2}`)
+  if (state === 'current') {
+    return (
+      <span className="block text-[11px] leading-snug text-emerald-700" title={`These theme scores were made with the criteria now in Settings: ${labels.join(', ')}.`}>
+        Scored{when} with the current themes
+      </span>
+    )
+  }
+  const text = differs.includes('themes')
+    ? `Scored${when} with earlier themes (now: ${now})`
+    : `Scored${when} with ${differsPhrase(differs)}`
+  return (
+    <span
+      className="block text-[11px] leading-snug text-amber-800"
+      title={`These theme scores were made${when ? ` on${when}` : ''} with ${differsPhrase(differs)}. The themes in Settings now are: ${
+        labels.join(', ') || 'none'
+      }. Re-score this period from the strip at the top of Rating to score it with them.`}
+    >
+      {text}
+    </span>
+  )
+}
+
 /** On a row: this score was made with earlier criteria. */
 export function EarlierCriteriaBadge({ differs, scoredAt }: { differs: Differs[]; scoredAt: string | null }) {
   return (

@@ -5,13 +5,13 @@ import { useToast } from '../components/toast-context'
 import { Button, Modal, Spinner, ErrorNotice } from '../components/ui'
 import { StagePill } from '../components/StagePill'
 import { SingleThemeNotice, ThemeScores } from '../components/ThemeScores'
-import { CriteriaChips, CriteriaStrip, EarlierCriteriaBadge } from '../components/ScoringCriteria'
+import { CriteriaChips, CriteriaStrip, EarlierCriteriaBadge, ScoredWithLine } from '../components/ScoringCriteria'
 import { ChangeMark } from '../components/ChangeMark'
 import { useChange } from '../lib/preview-context'
 import { functionErrorMessage } from '../lib/functionError'
 import { useJourney } from '../lib/journey-context'
 import { fmtDayHeading, fmtDayTime, goesForward, periodBounds, type JourneyPost } from '../lib/journey'
-import { loadPeriodStatus, rescorePeriod, type Differs, type PeriodStatus } from '../lib/scoringCriteria'
+import { loadPeriodStatus, rescorePeriod, type CriteriaTheme, type Differs, type PeriodStatus } from '../lib/scoringCriteria'
 
 type Tab = 'forward' | 'stopped' | 'unscored' | 'all'
 type Sort = 'newest' | 'score'
@@ -518,6 +518,7 @@ export function RatingJourney() {
               key={r.post.id}
               post={r.post}
               criteria={criteriaOf.get(r.post.id) ?? null}
+              current={criteriaOn && status ? status.criteria : null}
               justScored={scoredSet.has(r.post.id)}
               onOpen={() => openPost(r.post.id)}
             />
@@ -718,11 +719,14 @@ function PublishedDate({ iso }: { iso: string }) {
 function PostRow({
   post,
   criteria,
+  current,
   justScored,
   onOpen,
 }: {
   post: JourneyPost
   criteria: PostCriteria | null
+  /** The criteria in Settings now; null when the criteria view is off. */
+  current: { name: string | null; themes: CriteriaTheme[] } | null
   justScored: boolean
   onOpen: () => void
 }) {
@@ -771,7 +775,7 @@ function PostRow({
         ) : (
           <>
             <span
-              className={`text-lg font-semibold tabular-nums ${earlier ? 'text-slate-400' : 'text-slate-900'}`}
+              className={`block text-lg font-semibold tabular-nums ${earlier ? 'text-slate-400' : 'text-slate-900'}`}
               title={earlier ? 'Scored with earlier criteria: not comparable with the current ones' : 'Overall score: the highest theme'}
             >
               {Math.round(post.score)}
@@ -787,12 +791,19 @@ function PostRow({
         )}
       </div>
 
-      <div className={`pt-1 ${earlier ? 'opacity-60' : ''}`}>
-        {post.themeScores ? (
-          <ThemeScores scores={post.themeScores} />
-        ) : (
-          <p className="text-xs text-slate-300">No theme scores yet</p>
+      <div className="pt-1">
+        {post.themeScores && current && criteria && criteria.state !== 'unscored' && (
+          <ChangeMark change="scoring-criteria" item="scored-with" inline className="mb-1.5">
+            <ScoredWithLine state={criteria.state} differs={criteria.differs} scoredAt={criteria.scored_at} current={current} />
+          </ChangeMark>
         )}
+        <div className={earlier ? 'opacity-60' : ''}>
+          {post.themeScores ? (
+            <ThemeScores scores={post.themeScores} />
+          ) : (
+            <p className="text-xs text-slate-300">No theme scores yet</p>
+          )}
+        </div>
       </div>
     </div>
   )

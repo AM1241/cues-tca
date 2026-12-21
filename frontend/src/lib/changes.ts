@@ -21,6 +21,8 @@ export type ChangeItem = {
   explain: string
   /** Where it lives, so the panel can take the operator there. */
   route: string
+  /** ISO day, when the piece came later than the change itself. */
+  added?: string
 }
 
 export type Change = {
@@ -81,6 +83,16 @@ export const CHANGES: Change[] = [
         explain:
           'Αυτό το post έχει βαθμό από παλαιότερα κριτήρια. Ο αριθμός είναι αχνός γιατί δεν συγκρίνεται με τους βαθμούς των ' +
           'τρεχόντων κριτηρίων. Ανοίξτε το post για να δείτε το ιστορικό του.',
+      },
+      'scored-with': {
+        title: 'Γραμμή «Scored … with …» πάνω από τις μπάρες θεμάτων (Rating και πάνελ του post)',
+        route: '/posts',
+        added: '2026-12-21',
+        explain:
+          'Λέει από ποια βαθμολόγηση βγήκαν οι μπάρες από κάτω: πότε έγινε και αν ήταν με τα θέματα που ισχύουν τώρα στις Ρυθμίσεις. ' +
+          'Πράσινο «with the current themes» = βαθμολογήθηκε με τα τρέχοντα θέματα. Πορτοκαλί «with earlier themes (now: …)» = ' +
+          'οι μπάρες είναι τα παλαιότερα θέματα με τα οποία βαθμολογήθηκε, και στην παρένθεση φαίνονται τα θέματα που ισχύουν τώρα. ' +
+          'Οι μπάρες αλλάζουν στα νέα θέματα μόνο όταν το post ξαναβαθμολογηθεί.',
       },
       'post-history': {
         title: 'Ιστορικό βαθμολογίας (πλαϊνό πάνελ του post)',
