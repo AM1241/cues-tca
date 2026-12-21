@@ -1978,3 +1978,78 @@ He also asked whether scoring now replaces the bars with soil/regenerative. The 
 - **The first scoring from preview switches the active request for everyone,** Gabriele's
   old Score all included.
 - **It may be wise to confirm first that soil/regenerative was not a test by Gabriele.**
+
+**The operator's own test, 2026-12-21 11:50 UTC.** He re-scored 2 posts from preview.
+Read-only checks afterwards:
+- **The rotation happened.** The active production request is now `8a7b4cda`
+  (soil/regenerative); `72406b33` is closed.
+- **571 old-queue jobs went to dead letter** as `request_rotated`. 490 of them were posts never
+  scored, all older than 30 days.
+- **The two posts, both from 14/12:** "L'acquacoltura… Intelligenza Artificiale" went 93 → 20;
+  "In 2025, 5.9 billion parcels…" went 78 → 0. Neither is in a topic or a carousel.
+- **The old scores are kept** (953 results in all) and come back free with "Use these again".
+
+**Only posts scored with the current criteria go on — migration `0038`, live hidden
+2026-12-21.** The operator then asked:
+- Is the flow "change criteria → re-score → carousel" clear?
+- Does anything stop posts scored with different criteria ending up in one carousel?
+
+Nothing did. Only Rating knew about criteria. Topics also read a stale score:
+`anonymized_posts_current.overall_relevance` is a copy made at anonymisation (0014), and
+`set_current_scoring_result` (0005) never updates it. No post was affected yet (0 stale
+copies).
+
+He asked for it to be "as simple as possible, but solve all of it". The rule, for the new
+screens only (preview, part of step 1): a post goes on to anonymising, grouping and the
+carousel only when its score in use was made with the current criteria (same test as
+`scoring_status_for_period`) and passes the threshold. Callers that do not ask keep the old
+behaviour exactly.
+
+- **Database (`0038_criteria_gate.sql`):**
+  - `scoring_current_fingerprint()`;
+  - `clustering_runs.scoring_criteria`, back-filled, and set for each new grouping by
+    `record_clustering_run_criteria`;
+  - `topic_eligible_posts(from, to)`, which reads the score in use and reports how many posts
+    were left out;
+  - `read_anonymize_jobs(…, p_current_criteria)`. Posts that may not go on stay queued.
+- **Functions:**
+  - `cluster` v9 takes `criteria: "current"` and returns `totals.left_out_earlier`;
+  - `anonymize-worker` v15 takes `current_criteria: true`.
+- **Screens (previewers only):**
+  - Rating: a "Needs re-scoring" tab, and a Next bar that points to it.
+  - Post panel: the step "Selection — waiting for a re-score".
+  - Topics: a notice with the number of posts left out; every past grouping is marked
+    "earlier criteria"; there is no Create box for a grouping made with earlier criteria.
+  - Settings: a next-steps card after new criteria are saved or restored.
+
+**Rollout on the operator's «Εγκρίνω» to the four named actions:**
+- The dry run on production matched a local rehearsal on the 17/12 copy:
+  - scoring hash, active request and anonymise queue (170) unchanged;
+  - 22 of 23 groupings get criteria (`cc1ef3d3`); the 24/07 one predates scoring;
+  - last 30 days: 0 eligible, 28 left out;
+  - the old 2- and 4-argument calls still work;
+  - grants as intended.
+- Then the apply; `schema_migrations` now records 0038.
+- `cluster` v8 → v9 and `anonymize-worker` v14 → v15; a call without credentials gets 401
+  from both.
+- The site went live at `6c411c2`, bundle `index-fgdgceEG.js`, byte-identical to the local
+  build and still `released:!1`.
+
+Tests: Deno, 164 passed on a clean reset, including a new step in each of the cluster and
+anonymize-worker suites. The browser was checked as a previewer and as a plain user, who sees
+the old screens unchanged.
+
+Ways back:
+- redeploy `cluster` v8 / `anonymize-worker` v14 from `42ffd30`;
+- 0038 only adds things, and the old screens do not call them.
+
+**What the operator will see in preview now.** Settings say soil/regenerative, and only his 2
+test posts carry such scores (20 and 0). So in preview:
+- almost every post shows "Needs re-scoring";
+- Topics leaves out the 28 anonymised posts of the last 30 days;
+- no carousel can be made from the old groupings.
+
+Before he releases step 1 he needs to decide between two options. Both change scores for
+everyone:
+- re-score with soil/regenerative;
+- "Use these again" on the September criteria.
