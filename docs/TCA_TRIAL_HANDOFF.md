@@ -2053,3 +2053,57 @@ Before he releases step 1 he needs to decide between two options. Both change sc
 everyone:
 - re-score with soil/regenerative;
 - "Use these again" on the September criteria.
+
+**Decided later on 21/12: keep the Settings as they are and release the steps one at a
+time.** Settings stay soil/regenerative; nobody changes them for Gabriele.
+- Every step is built and goes live hidden first. Each one has its own `released` switch in
+  `lib/changes.ts`.
+- Only once all steps are built does the operator release them, one at a time, each on his
+  «εγκρίνω το βήμα N».
+- Step 2 is data (the 73 sources), so it is imported on the day step 2 is released.
+- Gabriele gets the email only at the end.
+- Each session starts with a read-only check of his activity.
+
+**Two fixes, live hidden 2026-12-21 (`9b56217`, `6105e92`, `index-DscCjeH9.js`).**
+- **The Next bar** asked for a re-score first whenever a period held any post with earlier
+  criteria. That was wrong: the rule already lets the current posts go on. The bar now gives
+  the normal next step and adds "N posts scored with earlier criteria are left out;
+  re-score them in Rating if you want them in". It points to "Needs re-scoring" only when
+  nothing else can go on.
+- **The Advanced detour.** In preview, Score all queues every post with no score before
+  scoring (`queue_scoring` with `p_mode: 'unscored'`). That covers the 490 dead-lettered posts.
+  - So for previewers the "Queue unscored" block is gone from Rating → Advanced.
+  - The hints on unscored posts say "Score all in Rating scores it" in the post explanation
+    and in the panel.
+  - Plain users keep the old block and the old text.
+
+Checks:
+- Browser, both local accounts, 15- and 90-day periods.
+- `npm run build` and oxlint clean.
+- Pushed on the operator's «Ναι». The live bundle is byte-identical to the local build and
+  still has `released:!1`.
+
+**Step 1 audit against the 17/12 agreement (2026-12-21).**
+- Every agreed piece is built:
+  - Settings: save message, counts and confirm; description field; optional name; history
+    with «Use these again».
+  - Score all uses the current Settings.
+  - Rating: notice, 3-colour bar and the period re-score.
+  - Per post: badges, per-theme bars and the scored-with line; the panel history.
+  - Rules: a threshold change does not make scores earlier, and engine-only differences are
+    named.
+  - The 0038 rule, and preview mode with Greek explanations.
+- Open points:
+  - **Production themes have no descriptions.** The AI sees "soil" and "regenerative" only.
+    Descriptions should be written before any re-score, or a second re-score is needed.
+    These are Gabriele's Settings: tell him first when step 1 is released. His Excel (8
+    categories, 143 terms) can be offered as suggested text.
+  - **The 20-post before/after test with the real AI (proposed 17/12) was not run.** Only the
+    operator's 2 posts exist (93 → 20, 78 → 0). Running it would need an evaluation-only path,
+    since every scoring today replaces the post's score in use. It is not needed: each post's
+    history shows the before and the after.
+  - **Until release, the old screens have two gaps.** Their Score all does not reach the
+    490 old posts with no score (Advanced → Queue unscored does). Their Topics and carousel
+    paths do not apply the 0038 rule. The risk is low: apart from the operator's 21/12 test,
+    nobody has used the system since 14/12. At release, the old paths go.
+- Production read-only, last 30 days: 201 posts, 0 unscored, 2 current, 199 earlier.
