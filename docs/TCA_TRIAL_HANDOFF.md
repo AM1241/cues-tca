@@ -1963,3 +1963,18 @@ Checks:
 - With preview off: no line, no frame, no badge.
 - `npm run build` and oxlint clean.
 - The live bundle is byte-identical to the local build and still has `released:!1`.
+
+**Moved under the bars, same day (`f15ff1f`, `index-Cmf-QAr_.js`, live hidden).** The
+operator asked for the line below the theme bars, not above them. The change applies to the
+Rating rows and the post panel. Checked locally, then pushed on his «ναι». The live bundle is
+byte-identical and still has `released:!1`.
+
+He also asked whether scoring now replaces the bars with soil/regenerative. The answer:
+- **"Re-score N with the current criteria"** re-scores the period's posts that have old
+  scores. Their bars become soil and regenerative.
+- **Score 10 / Score all** score only posts with no score.
+- **Old scores stay in each post's history.** They come back free if Settings return to the
+  six themes.
+- **The first scoring from preview switches the active request for everyone,** Gabriele's
+  old Score all included.
+- **It may be wise to confirm first that soil/regenerative was not a test by Gabriele.**
