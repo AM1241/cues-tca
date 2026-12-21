@@ -659,39 +659,46 @@ export function nextStep(s: Summary, ctx: JourneyContext, period: Period): NextS
       action: 'Go to Sources',
     }
   }
-  if (s.earlier > 0) {
-    // Before anything else: nothing scored with earlier criteria goes on, so
-    // the period is not ready for Topics until these are re-scored.
-    const both = s.unscored > 0 ? ` (and ${s.unscored} not scored at all)` : ''
-    return {
-      text: `${s.earlier} post${s.earlier === 1 ? ' was' : 's were'} scored with earlier criteria${both}. Re-score ${s.earlier === 1 ? 'it' : 'them'} with the current criteria so ${s.earlier === 1 ? 'it goes' : 'they go'} on to Topics.`,
-      to: '/posts?tab=rescore',
-      action: 'Re-score in Rating',
-      criteria: true,
-    }
-  }
+  // Posts scored with earlier criteria (0038) never hold the others back: the
+  // steps below are about the posts scored with the current criteria. The
+  // earlier ones are mentioned beside each step, and suggested for a re-score
+  // only once nothing else can go on.
+  const them = s.earlier === 1 ? 'it' : 'them'
+  const earlierPosts = `${s.earlier} post${s.earlier === 1 ? '' : 's'} scored with earlier criteria`
+  const leftOut = s.earlier > 0
+    ? ` ${earlierPosts} ${s.earlier === 1 ? 'is' : 'are'} left out; re-score ${them} in Rating if you want ${them} in.`
+    : ''
+  const step = (n: NextStep): NextStep => (leftOut ? { ...n, text: n.text + leftOut, criteria: true } : n)
+  const rescore = (text: string): NextStep => ({ text, to: '/posts?tab=rescore', action: 'Re-score in Rating', criteria: true })
+
   if (s.unscored > 0) {
-    return {
+    return step({
       text: `${s.unscored} post${s.unscored === 1 ? ' is' : 's are'} not scored yet. Score all scores them ten at a time, newest first.`,
       to: '/posts',
       action: 'Score in Rating',
-    }
+    })
   }
   if (s.waitingAnonymise > 0) {
-    return {
+    return step({
       text: `${s.waitingAnonymise} selected post${s.waitingAnonymise === 1 ? ' needs' : 's need'} anonymising before they can be grouped into topics.`,
       to: '/clusters',
       action: 'Anonymise in Topics',
-    }
+    })
   }
   if (s.notGrouped > 0) {
-    return {
+    return step({
       text: `${s.notGrouped} post${s.notGrouped === 1 ? ' is' : 's are'} ready but not grouped yet. Run clustering for this period.`,
       to: '/clusters',
       action: 'Group in Topics',
-    }
+    })
   }
   if (s.selected === 0) {
+    if (s.earlier > 0) {
+      return rescore(
+        `No post scored with the current criteria reached the threshold of ${ctx.threshold}. ` +
+          `${earlierPosts} can go on once re-scored with the current criteria.`,
+      )
+    }
     return {
       text: `No post in this period reached the threshold of ${ctx.threshold}. Widen the period, or lower the threshold in Settings.`,
       to: '/posts',
@@ -699,17 +706,20 @@ export function nextStep(s: Summary, ctx: JourneyContext, period: Period): NextS
     }
   }
   if (s.inTopics > 0 && s.inCarousels === 0) {
-    return { text: 'Topics are ready. Create the carousel from them.', to: '/clusters', action: 'Create in Topics' }
+    return step({ text: 'Topics are ready. Create the carousel from them.', to: '/clusters', action: 'Create in Topics' })
   }
   if (s.draftsForPeriod > 0) {
-    return {
+    return step({
       text: `${s.draftsForPeriod} carousel version${s.draftsForPeriod === 1 ? '' : 's'} for this period ${s.draftsForPeriod === 1 ? 'is' : 'are'} waiting for approval.`,
       to: '/review',
       action: 'Open Review',
-    }
+    })
   }
   if (s.approvedForPeriod > 0) {
-    return { text: 'An approved carousel is ready to download.', to: '/export', action: 'Open Export' }
+    return step({ text: 'An approved carousel is ready to download.', to: '/export', action: 'Open Export' })
+  }
+  if (s.earlier > 0) {
+    return rescore(`Nothing left to do with the posts scored with the current criteria.${leftOut}`)
   }
   return { text: 'Nothing left to do for this period.', to: '/review', action: 'Open Review' }
 }
