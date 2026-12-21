@@ -792,11 +792,6 @@ function PostRow({
       </div>
 
       <div className="pt-1">
-        {post.themeScores && current && criteria && criteria.state !== 'unscored' && (
-          <ChangeMark change="scoring-criteria" item="scored-with" inline className="mb-1.5">
-            <ScoredWithLine state={criteria.state} differs={criteria.differs} scoredAt={criteria.scored_at} current={current} />
-          </ChangeMark>
-        )}
         <div className={earlier ? 'opacity-60' : ''}>
           {post.themeScores ? (
             <ThemeScores scores={post.themeScores} />
@@ -804,6 +799,11 @@ function PostRow({
             <p className="text-xs text-slate-300">No theme scores yet</p>
           )}
         </div>
+        {post.themeScores && current && criteria && criteria.state !== 'unscored' && (
+          <ChangeMark change="scoring-criteria" item="scored-with" inline className="mt-1.5">
+            <ScoredWithLine state={criteria.state} differs={criteria.differs} scoredAt={criteria.scored_at} current={current} />
+          </ChangeMark>
+        )}
       </div>
     </div>
   )

@@ -241,6 +241,15 @@ export function PostJourneyPanel({
                   ) : (
                     <>
                       {detail.analyzed_posts?.reason_for_score && <p className="italic">“{detail.analyzed_posts.reason_for_score}”</p>}
+                      <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1">
+                        {Object.entries(detail.analyzed_posts?.relevance_scores ?? {}).map(([theme, v]) => (
+                          <div key={theme} className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-slate-500">{theme}</span>
+                            <span className="tabular-nums">{Math.round(Number(v))}</span>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-400">The overall score is the highest theme.</p>
                       {inUse && current && (
                         <ChangeMark change="scoring-criteria" item="scored-with" className="mt-5">
                           <ScoredWithLine
@@ -251,15 +260,6 @@ export function PostJourneyPanel({
                           />
                         </ChangeMark>
                       )}
-                      <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1">
-                        {Object.entries(detail.analyzed_posts?.relevance_scores ?? {}).map(([theme, v]) => (
-                          <div key={theme} className="flex items-center justify-between gap-2 text-xs">
-                            <span className="text-slate-500">{theme}</span>
-                            <span className="tabular-nums">{Math.round(Number(v))}</span>
-                          </div>
-                        ))}
-                      </div>
-                      <p className="mt-1 text-xs text-slate-400">The overall score is the highest theme.</p>
                       {history.length > 0 && (
                         <ChangeMark change="scoring-criteria" item="post-history" className="mt-5">
                           <ScoringHistory entries={history} />
