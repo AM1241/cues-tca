@@ -1911,3 +1911,33 @@ these things anyway").** Also on `dec17-scoring-criteria`, NOT live.
 
 Release of step 1 also needs the soil/regenerative warning to Gabriele (operator: email
 only after all steps).
+
+**Live HIDDEN on 2026-12-21**, on the operator's go-ahead for the four named actions. Before
+that, a read-only check showed production unchanged since 2026-12-17: Settings still say
+soil/regenerative, the active request is 72406b33, 571 jobs pending, and there has been no
+score or Collect since 2026-12-17.
+
+1. **0036 + 0037.**
+   - Dry run in one DO block that ends in RAISE. It measured: the scoring hash unchanged;
+     the same active request; pending 571 → 571; all 951 scores keyed (3 distinct keys);
+     current criteria `applied=false`; the last 30 days 202 posts, all "earlier"; the old
+     two-argument `read_scoring_jobs` call works; grants authenticated yes, anon no.
+   - The re-check showed nothing left behind.
+   - Then applied, with schema_migrations 0036 and 0037 recorded. The re-check showed the
+     same request and queue, and both new columns present.
+2. **`editors.preview = true` for the operator's account only** (exactly one previewer).
+3. **`score-worker` v13** (was v12). `verify_jwt` false as before. The deployed body holds
+   the description and period code. OPTIONS 204; a POST without credentials gets 401.
+4. **`phase6-frontend-binding` fast-forwarded `abb851c..9c17db3`.** Netlify served
+   `index-BGsqopTg.js` about 30 s later, byte-identical to the local build. It holds
+   `scoring-criteria` with `released:!1`.
+
+No sign-in.
+
+**Effect:**
+- Nobody but the operator sees anything new.
+- Gabriele's scoring stays on 72406b33 until someone saves Settings in preview, or presses
+  the old Advanced "Queue unscored" / "Re-score all". Those buttons always switched to the
+  Settings themes.
+- Next: the operator reviews step 1 in preview. Release = `released: true` + push, on his
+  "εγκρίνω".
